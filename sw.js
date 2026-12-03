@@ -1,7 +1,7 @@
 // Subí APP_VERSION en cada publicación: el navegador detecta el cambio de este archivo,
 // instala la versión nueva y borra las cachés de recursos anteriores.
 // NUNCA toca localStorage ni IndexedDB (progreso y cola de sincronización van por separado).
-const APP_VERSION = '1.3.0-bilingue';
+const APP_VERSION = '1.7.0-salieri-infinito';
 const CACHE_PREFIX = 'oefv-pwa-';
 const CACHE_NAME = `${CACHE_PREFIX}${APP_VERSION}`;
 // Caché de recursos externos públicos (tipografías y librería de InstantDB). No se borra entre versiones.
@@ -18,6 +18,9 @@ const APP_SHELL = [
   './music-tools.js',
   './sponsors-config.js',
   './i18n.js',
+  './content-en.js',
+  './conducting-school.js',
+  './rosco-maraton.js',
   './sync-queue.js',
   './instant_db_config.js',
   './rosebud-game-defaults.css',

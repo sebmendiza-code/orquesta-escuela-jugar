@@ -3,6 +3,9 @@ import { SalieriEscapeGame } from './salieri-escape.js';
 import { createSyncQueue, kvSet } from './sync-queue.js';
 import { openTuner, openMetronome, openSponsors, maybeShowSponsorIntro, setMusicToolHooks } from './music-tools.js';
 import { t, getLang, setLang, onLangChange, SLOGAN_EN } from './i18n.js';
+import { createConductingSchool } from './conducting-school.js';
+import { buildMarathonRosco, tierLabel, marathonStats } from './rosco-maraton.js';
+import { MUSIC_TRIVIA_EN, LESSON_QUESTIONS_EN, ROSCO_QUESTIONS_EN, validateRoscoBank, validateParallelBank } from './content-en.js';
 
 let instantDbInit = null;
 let instantId = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
@@ -35,7 +38,7 @@ function notifyStorageWriteFailure() {
   if (now - lastStorageWarningAt < 4000) return;
   lastStorageWarningAt = now;
   try {
-    saveStatusBadge.textContent = '⚠ No se pudo guardar en este dispositivo (almacenamiento lleno o bloqueado)';
+    saveStatusBadge.textContent = t('⚠ No se pudo guardar en este dispositivo (almacenamiento lleno o bloqueado)');
     saveStatusBadge.style.opacity = '1';
     window.clearTimeout(saveStatusTimer);
     saveStatusTimer = window.setTimeout(() => { saveStatusBadge.style.opacity = '0'; }, 5000);
@@ -97,7 +100,7 @@ restoreMissingProgressKeys();
 const saveStatusBadge = document.createElement('div');
 saveStatusBadge.setAttribute('role', 'status');
 saveStatusBadge.setAttribute('aria-live', 'polite');
-saveStatusBadge.textContent = '💾 Guardado en este dispositivo · nube de progreso no configurada';
+saveStatusBadge.textContent = t('💾 Guardado en este dispositivo · nube de progreso no configurada');
 saveStatusBadge.style.cssText = 'position:fixed;top:max(8px,env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right));z-index:12;max-width:68vw;padding:5px 9px;border:1px solid rgba(147,220,255,.55);border-radius:999px;background:rgba(8,15,38,.78);color:#e6f7ff;font:600 10px Nunito, sans-serif;line-height:1.25;text-align:center;pointer-events:none;box-shadow:0 2px 9px #0005;opacity:0;transition:opacity .2s ease;';
 document.body.appendChild(saveStatusBadge);
 let saveStatusTimer = 0;
@@ -993,7 +996,7 @@ function submitScore(game, score) {
   syncQueue.enqueue({ playerId: localPlayerId, game, score, name: playerName, avatar: profile.avatar })
     .then(({ saved }) => {
       if (saved) return;
-      saveStatusBadge.textContent = '⚠ No se pudo guardar el puntaje para el ranking (almacenamiento lleno o bloqueado)';
+      saveStatusBadge.textContent = t('⚠ No se pudo guardar el puntaje para el ranking (almacenamiento lleno o bloqueado)');
       saveStatusBadge.style.opacity = '1';
       window.clearTimeout(saveStatusTimer);
       saveStatusTimer = window.setTimeout(() => { saveStatusBadge.style.opacity = '0'; }, 5000);
@@ -1182,12 +1185,12 @@ function saveProgressLocally() {
       notifyStorageWriteFailure();
       return;
     }
-    saveStatusBadge.textContent = '💾 Guardado en este dispositivo · nube de progreso no configurada';
+    saveStatusBadge.textContent = t('💾 Guardado en este dispositivo · nube de progreso no configurada');
     saveStatusBadge.style.opacity = '1';
     window.clearTimeout(saveStatusTimer);
     saveStatusTimer = window.setTimeout(() => { saveStatusBadge.style.opacity = '0'; }, 2600);
   } catch (error) {
-    saveStatusBadge.textContent = '⚠ No se pudo guardar en este dispositivo';
+    saveStatusBadge.textContent = t('⚠ No se pudo guardar en este dispositivo');
     saveStatusBadge.style.opacity = '1';
     window.clearTimeout(saveStatusTimer);
     saveStatusTimer = window.setTimeout(() => { saveStatusBadge.style.opacity = '0'; }, 5000);
@@ -1270,6 +1273,77 @@ function startSalieriEscape() {
   if (isCoarsePointerDevice() && window.screen?.orientation?.lock) {
     try { window.screen.orientation.lock('landscape').catch(() => {}); } catch (error) { /* La orientación puede quedar libre según el navegador. */ }
   }
+}
+// ---------- Pantalla de instrucciones del Escape (solo al entrar desde el menú) ----------
+let escapeIntroOpen = false;
+function openSalieriEscapeFromMenu() {
+  startSalieriEscape();
+  escapeIntroOpen = true; // La partida queda congelada hasta tocar «¡Comenzar a jugar!».
+}
+function closeSalieriEscapeIntro() {
+  escapeIntroOpen = false;
+}
+function drawIntroSprite(img, cx, cy, maxW, maxH) {
+  const iw = img?.naturalWidth || img?.width || 0;
+  const ih = img?.naturalHeight || img?.height || 0;
+  if (!iw || !ih || img.complete === false) return;
+  const s = Math.min(maxW / iw, maxH / ih);
+  ctx.drawImage(img, cx - (iw * s) / 2, cy - (ih * s) / 2, iw * s, ih * s);
+}
+function drawIntroBadge(cx, cy, ok) {
+  ctx.save();
+  ctx.fillStyle = ok ? '#22bd83' : '#e85c5c';
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 2 * U;
+  ctx.beginPath(); ctx.arc(cx, cy, 10 * U, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 3 * U; ctx.lineCap = 'round';
+  ctx.beginPath();
+  if (ok) { ctx.moveTo(cx - 4.5 * U, cy); ctx.lineTo(cx - 1 * U, cy + 4 * U); ctx.lineTo(cx + 5 * U, cy - 4 * U); }
+  else { ctx.moveTo(cx - 4 * U, cy - 4 * U); ctx.lineTo(cx + 4 * U, cy + 4 * U); ctx.moveTo(cx + 4 * U, cy - 4 * U); ctx.lineTo(cx - 4 * U, cy + 4 * U); }
+  ctx.stroke();
+  ctx.restore();
+}
+function drawSalieriEscapeIntro() {
+  salieriRunner.drawBackground(ctx, W, H, time);
+  ctx.fillStyle = 'rgba(8,10,27,0.72)'; ctx.fillRect(0, 0, W, H);
+  title('¡Escape de Salieri!', W / 2, 24 * U, 18, '#ffe45d');
+  const cardW = W * 0.29;
+  const gap = (W - cardW * 3) / 4;
+  const cardY = 36 * U;
+  const cardH = 112 * U;
+  const imgCy = cardY + 38 * U;
+  const cards = [
+    { head: '¡Recolectá las corcheas!', sub: 'Sumá puntos durante tu aventura', badge: true, color: '#ffe45d' },
+    { head: '¡Evitá los obstáculos!', sub: 'Esquivá los estuches y atriles', badge: false, color: '#ff8a8a' },
+    { head: '¡Cuidado con Salieri!', sub: 'No dejes que te atrape', badge: null, color: '#d6a0ff' },
+  ];
+  cards.forEach((card, i) => {
+    const x = gap + i * (cardW + gap);
+    const cx = x + cardW / 2;
+    panel(x, cardY, cardW, cardH, 0.88);
+    if (i === 0) {
+      // Corcheas dibujadas con el mismo método original del minijuego.
+      const notes = [-1, 0, 1].map((k) => ({ x: cx + k * 26 * U, y: imgCy + (k === 0 ? -6 : 4) * U, r: 17 * U, phase: time * 2 + k }));
+      salieriRunner.drawNotes.call({ collectibles: notes }, ctx, U, time);
+    } else if (i === 1) {
+      drawIntroSprite(ESCAPE_OBSTACLE_SPRITES['violin-case'], cx - cardW * 0.25, imgCy + 6 * U, cardW * 0.32, 48 * U);
+      drawIntroSprite(ESCAPE_OBSTACLE_SPRITES['low-stand'], cx, imgCy + 2 * U, cardW * 0.28, 56 * U);
+      drawIntroSprite(ESCAPE_OBSTACLE_SPRITES['cello-case'], cx + cardW * 0.25, imgCy, cardW * 0.26, 60 * U);
+    } else {
+      drawIntroSprite(ESCAPE_SALIERI_CHALLENGER, cx, imgCy, cardW * 0.8, 64 * U);
+    }
+    if (card.badge !== null) drawIntroBadge(x + cardW - 14 * U, cardY + 14 * U, card.badge);
+    text(card.head, cx, cardY + 84 * U, 9.5, card.color);
+    wrappedText(card.sub, cx, cardY + 98 * U, cardW * 0.9, 10, 8, '#fff');
+  });
+  // Controles reales del minijuego.
+  const ctrlY = cardY + cardH + 8 * U;
+  panel(gap, ctrlY, W - gap * 2, 24 * U, 0.8);
+  text('📱 Tocá la pantalla para saltar', W * 0.3, ctrlY + 15 * U, 8.5, '#7deaff');
+  text('💻 Espacio o ↑ para saltar · P para pausa', W * 0.7, ctrlY + 15 * U, 8.5, '#7deaff');
+  const btnW = W * 0.42;
+  const btnH = 26 * U;
+  const btnY = Math.min(H - btnH - 6 * U, ctrlY + 32 * U);
+  button('¡Comenzar a jugar!', (W - btnW) / 2, btnY, btnW, btnH, closeSalieriEscapeIntro, '#22bd83', 12);
 }
 function finalizeSalieriRun(event) {
   if (salieriRunner.finalized) return;
@@ -1368,6 +1442,30 @@ function openMeterSelect() {
   scene = 'meter-select';
 }
 
+// «Aprendé a dirigir»: módulo educativo que reemplaza la entrada competitiva de Dirigir en el menú.
+// El modo competitivo anterior y sus puntajes históricos se conservan intactos.
+const conductingSchool = createConductingSchool({
+  get ctx() { return ctx; },
+  dims: () => ({ W, H, U }),
+  pointer: () => pointer,
+  text, title, button, drawCover,
+  addHit: (x, y, w, h, fn) => { buttons.push({ x, y, w, h, fn }); },
+  stageImg: () => STAGES[selectedStage].img,
+  get directorImg() { return CHARACTERS[0].img; },
+  getActx: () => actx,
+  isMuted: () => muted,
+  music,
+  setMusicTrack,
+  tracks: CONDUCTOR_TRACKS,
+  menuTrack: DEFAULT_MUSIC,
+  exit: () => returnToMenu(),
+});
+
+function openConductingSchool() {
+  conductingSchool.open();
+  scene = 'escuela-dirigir';
+}
+
 function startCountdown(onComplete, message = '¡Sebastián te desafía!') {
   countdownState = { value: 3, elapsed: 0, message, onComplete };
   music.pause();
@@ -1377,6 +1475,8 @@ function startCountdown(onComplete, message = '¡Sebastián te desafía!') {
 function returnToMenu() {
   countdownState = null;
   runnerLayout = false;
+  escapeIntroOpen = false;
+  if (scene === 'escuela-dirigir') conductingSchool.leave();
   creditsLayout = false;
   escapeMusic.pause();
   escapeMusic.playbackRate = 1;
@@ -1444,7 +1544,10 @@ function endGame() {
   scene = 'result';
   orchestraPromptOpenedForResult = false;
   setMusicTrack(DEFAULT_MUSIC);
-  submitScore(game.key, score);
+  // Maratón del Rosco: el ranking recibe como máximo su límite vigente; el total real se muestra igual.
+  const marathonRun = game.key === 'rosco' && !duel && st?.marathon;
+  if (marathonRun) saveMarathonRecord();
+  submitScore(game.key, marathonRun ? Math.min(score, ROSCO_RANKING_MAX) : score);
   lastNewAward = addTotal(score);
   const firstSuccessfulConcert = score >= 100 && gamesWon === 0
     && storageGet(FIRST_CONCERT_INVITATION_KEY) !== 'true';
@@ -1619,7 +1722,7 @@ const ROSCO_QUESTIONS = [
   { letter: 'B', prompt: 'Compositor alemán de la Novena sinfonía y la Oda a la alegría.', options: ['Beethoven', 'Brahms', 'Bach', 'Berlioz'], answer: 0 },
   { letter: 'B', prompt: 'Alteración musical que baja el sonido de una nota un semitono.', options: ['Bemol', 'Sostenido', 'Becuadro', 'Puntillo'], answer: 0 },
   { letter: 'B', prompt: 'Varilla fina y ligera que usa el director para guiar a la orquesta.', options: ['Batuta', 'Baqueta', 'Boquilla', 'Bisel'], answer: 0 },
-  { letter: 'B', prompt: 'Palillos o mazas con los que se percute el tambor, xilófono o timbal.', options: ['Baquetas', 'Botones', 'Batutas', 'Baras'], answer: 0 },
+  { letter: 'B', prompt: 'Palillos o mazas con los que se percute el tambor, xilófono o timbal.', options: ['Baquetas', 'Botones', 'Batutas', 'Bastones'], answer: 0 },
   { letter: 'B', prompt: 'Compositor alemán barroco creador de los Conciertos de Brandeburgo.', options: ['Bach', 'Brahms', 'Bartók', 'Bizet'], answer: 0 },
 
   // --- LETRA C ---
@@ -1653,17 +1756,17 @@ const ROSCO_QUESTIONS = [
   { letter: 'F', prompt: 'Forma musical polifónica donde un tema principal se imita en distintas voces.', options: ['Fuga', 'Fanfarria', 'Fantasía', 'Festín'], answer: 0 },
 
   // --- LETRA G ---
-  { letter: 'G', prompt: 'Nota que la clave de sol ubica en la segunda línea del pentagrama.', options: ['Sol', 'Fa', 'La', 'Si'], answer: 0 },
-  { letter: 'G', prompt: 'Cantante y compositor inmortal del tango, el Zorzal criollo.', options: ['Carlos Gardel', 'Roberto Goyeneche', 'León Gieco', 'Charly García'], answer: 0 },
-  { letter: 'G', prompt: 'Gran compositor argentino de música académica y del ballet Estancia.', options: ['Alberto Ginastera', 'Carlos Guastavino', 'George Gershwin', 'Mijaíl Glinka'], answer: 0 },
+  { letter: 'G', prompt: 'Instrumento de seis cuerdas pulsadas con mástil y trastes, protagonista del folclore argentino.', options: ['Guitarra', 'Gaita', 'Güiro', 'Gong'], answer: 0 },
+  { letter: 'G', prompt: 'Cantante y compositor inmortal del tango, el Zorzal criollo: Carlos ___.', options: ['Gardel', 'Goyeneche', 'Gieco', 'García'], answer: 0 },
+  { letter: 'G', prompt: 'Gran compositor argentino de música académica y del ballet Estancia: Alberto ___.', options: ['Ginastera', 'Guastavino', 'Gershwin', 'Glinka'], answer: 0 },
   { letter: 'G', prompt: 'Disco de bronce percutido que produce un sonido solemne y expansivo.', options: ['Gong', 'Güiro', 'Guitarra', 'Gaita'], answer: 0 },
   { letter: 'G', prompt: 'Instrumento de percusión de láminas metálicas de sonido brillante y cristalino.', options: ['Glockenspiel', 'Guitarra', 'Gong', 'Gaita'], answer: 0 },
 
   // --- LETRA H ---
-  { letter: 'H', prompt: 'Compositor austríaco clásico conocido como el padre de la sinfonía.', options: ['Joseph Haydn', 'Johann Strauss', 'Hector Berlioz', 'Sergei Prokofiev'], answer: 0 },
-  { letter: 'H', prompt: 'Compositor del período barroco creador del célebre oratorio El Mesías.', options: ['Georg Friedrich Händel', 'Joseph Haydn', 'Gustav Holst', 'Paul Hindemith'], answer: 0 },
+  { letter: 'H', prompt: 'Compositor austríaco clásico conocido como el padre de la sinfonía: Joseph ___.', options: ['Haydn', 'Händel', 'Holst', 'Hindemith'], answer: 0 },
+  { letter: 'H', prompt: 'Compositor del período barroco creador del célebre oratorio El Mesías: Georg Friedrich ___.', options: ['Händel', 'Haydn', 'Holst', 'Hindemith'], answer: 0 },
   { letter: 'H', prompt: 'Composición musical patriótica y solemne que identifica a una nación.', options: ['Himno', 'Habanera', 'Huayno', 'Hertz'], answer: 0 },
-  { letter: 'H', prompt: 'Compositor británico de la célebre suite Los planetas.', options: ['Gustav Holst', 'Hans Zimmer', 'Paul Hindemith', 'Engelbert Humperdinck'], answer: 0 },
+  { letter: 'H', prompt: 'Compositor británico de la célebre suite Los planetas: Gustav ___.', options: ['Holst', 'Händel', 'Hindemith', 'Humperdinck'], answer: 0 },
   { letter: 'H', prompt: 'Unidad con la que se mide la frecuencia y altura de una onda sonora.', options: ['Hertz', 'Hectopascal', 'Hora', 'Halógeno'], answer: 0 },
 
   // --- LETRA I ---
@@ -1712,8 +1815,8 @@ const ROSCO_QUESTIONS = [
   { letter: 'Ñ', prompt: 'Contiene Ñ: símbolo con dos barras y dos puntos que indica volver a tocar un fragmento.', options: ['Señal de repetición', 'Clave de sol', 'Silencio', 'Compás'], answer: 0 },
   { letter: 'Ñ', prompt: 'Contiene Ñ: lugar o encuentro tradicional donde se canta y baila folclore.', options: ['Peña', 'Milonga', 'Ópera', 'Teatro'], answer: 0 },
   { letter: 'Ñ', prompt: 'Contiene Ñ: gesto sutil con la mirada o la mano que hace el director para dar una entrada.', options: ['Seña', 'Solo', 'Coda', 'Tutti'], answer: 0 },
-  { letter: 'Ñ', prompt: 'Contiene Ñ: instrumento autóctono de viento mapuche hecho de caña coligüe larga.', options: ['Ñolkin o Trutruca', 'Charango', 'Bombo', 'Siku'], answer: 0 },
-  { letter: 'Ñ', prompt: 'Contiene Ñ: emoción tierna de recuerdo y cariño que despierta una vieja melodía.', options: ['Añoranza o Nostalgia', 'Enojo', 'Prisa', 'Miedo'], answer: 0 },
+  { letter: 'Ñ', prompt: 'Contiene Ñ: material vegetal con el que se fabrican la quena y muchas flautas andinas.', options: ['Caña', 'Metal', 'Plástico', 'Hueso'], answer: 0 },
+  { letter: 'Ñ', prompt: 'Contiene Ñ: festejo con torta y velas en el que todos cantan una canción tradicional.', options: ['Cumpleaños', 'Casamiento', 'Bautismo', 'Graduación'], answer: 0 },
 
   // --- LETRA O ---
   { letter: 'O', prompt: 'Instrumento de viento-madera de doble lengüeta con timbre dulce y penetrante.', options: ['Oboe', 'Arpa', 'Tuba', 'Viola'], answer: 0 },
@@ -1725,7 +1828,7 @@ const ROSCO_QUESTIONS = [
   // --- LETRA P ---
   { letter: 'P', prompt: 'Indicación de dinámica que significa tocar con sonido suave.', options: ['Piano', 'Forte', 'Allegro', 'Staccato'], answer: 0 },
   { letter: 'P', prompt: 'Pauta de cinco líneas horizontales paralelas donde se escribe la música.', options: ['Pentagrama', 'Partitura', 'Pulso', 'Pausa'], answer: 0 },
-  { letter: 'P', prompt: 'Gran bandoneonista y renovador del tango creador de Libertango y Adiós Nonino.', options: ['Astor Piazzolla', 'Osvaldo Pugliese', 'Sergei Prokofiev', 'Giacomo Puccini'], answer: 0 },
+  { letter: 'P', prompt: 'Gran bandoneonista y renovador del tango creador de Libertango y Adiós Nonino: Astor ___.', options: ['Piazzolla', 'Pugliese', 'Prokófiev', 'Puccini'], answer: 0 },
   { letter: 'P', prompt: 'Técnica de pellizcar las cuerdas con la yema del dedo en vez de usar el arco.', options: ['Pizzicato', 'Ponticello', 'Portamento', 'Presto'], answer: 0 },
   { letter: 'P', prompt: 'Latido regular y constante sobre el cual se apoya todo el ritmo.', options: ['Pulso', 'Paso', 'Pausa', 'Puntillo'], answer: 0 },
 
@@ -1739,7 +1842,7 @@ const ROSCO_QUESTIONS = [
   // --- LETRA R ---
   { letter: 'R', prompt: 'Organización de los sonidos y silencios en el transcurso del tiempo.', options: ['Ritmo', 'Timbre', 'Altura', 'Armonía'], answer: 0 },
   { letter: 'R', prompt: 'Figura musical que dura cuatro pulsos enteros en compás de 4/4.', options: ['Redonda', 'Blanca', 'Negra', 'Corchea'], answer: 0 },
-  { letter: 'R', prompt: 'Compositor francés autor del famosísimo Boléro orquestal.', options: ['Maurice Ravel', 'Gioachino Rossini', 'Jean-Philippe Rameau', 'Sergei Rachmaninoff'], answer: 0 },
+  { letter: 'R', prompt: 'Compositor francés autor del famosísimo Bolero orquestal: Maurice ___.', options: ['Ravel', 'Rossini', 'Rameau', 'Rajmáninov'], answer: 0 },
   { letter: 'R', prompt: 'Golpeteo continuo, rapidísimo y vibrante de baquetas sobre el tambor.', options: ['Redoble', 'Ritmo', 'Rallentando', 'Reposo'], answer: 0 },
   { letter: 'R', prompt: 'Forma musical basada en la alternancia de un estribillo principal y estrofas.', options: ['Rondó', 'Rapsodia', 'Réquiem', 'Recitativo'], answer: 0 },
 
@@ -1761,35 +1864,35 @@ const ROSCO_QUESTIONS = [
   { letter: 'U', prompt: 'Cuando dos o más instrumentos tocan exactamente la misma nota al mismo tiempo.', options: ['Unísono', 'Último', 'Uno', 'Umbral'], answer: 0 },
   { letter: 'U', prompt: 'Pequeño instrumento hawaiano de cuatro cuerdas pulsadas.', options: ['Ukelele', 'Oboe', 'Viola', 'Arpa'], answer: 0 },
   { letter: 'U', prompt: 'Contiene U: el instrumento más voluminoso y grave de la familia de viento-metal.', options: ['Tuba', 'Trompa', 'Trompeta', 'Corneta'], answer: 0 },
-  { letter: 'U', prompt: 'Contiene U: compositor austríaco romántico autor del lied La trucha y la Sinfonía Inconclusa.', options: ['Franz Schubert', 'Robert Schumann', 'Johann Strauss', 'Antonio Salieri'], answer: 0 },
-  { letter: 'U', prompt: 'Contiene U: instrumento de viento-metal con tubo enrollado circularmente y pabellón ancho.', options: ['Trompa o Corno francés', 'Tuba', 'Trombón', 'Trompeta'], answer: 0 },
+  { letter: 'U', prompt: 'Contiene U: compositor austríaco romántico autor del lied La trucha y la Sinfonía Inconclusa.', options: ['Schubert', 'Liszt', 'Haydn', 'Salieri'], answer: 0 },
+  { letter: 'U', prompt: 'Contiene U: palillo con el que el percusionista golpea el tambor o el timbal.', options: ['Baqueta', 'Arco', 'Plectro', 'Atril'], answer: 0 },
 
   // --- LETRA V ---
   { letter: 'V', prompt: 'Instrumento de cuatro cuerdas agudas que suele liderar la melodía en la orquesta.', options: ['Violín', 'Flauta', 'Oboe', 'Tuba'], answer: 0 },
   { letter: 'V', prompt: 'Instrumento de cuerda frotada de tamaño intermedio entre el violín y el violonchelo.', options: ['Viola', 'Violonchelo', 'Vihuela', 'Vibráfono'], answer: 0 },
   { letter: 'V', prompt: 'Danza elegante en compás de 3/4 que causó furor en Viena durante el siglo XIX.', options: ['Vals', 'Vidala', 'Villancico', 'Vallenato'], answer: 0 },
   { letter: 'V', prompt: 'Oscilación rápida y ondulante de la afinación producida con los dedos para dar expresividad.', options: ['Vibrato', 'Volata', 'Vivace', 'Voz'], answer: 0 },
-  { letter: 'V', prompt: 'Ciudad bonaerense hogar y orgullo de nuestra querida Orquesta Escuela.', options: ['Florencio Varela', 'Vicente López', 'Villa Gesell', 'Valparaíso'], answer: 0 },
+  { letter: 'V', prompt: 'Ciudad bonaerense, hogar y orgullo de nuestra querida Orquesta Escuela: Florencio ___.', options: ['Varela', 'López', 'Gesell', 'Paz'], answer: 0 },
 
   // --- LETRA W ---
-  { letter: 'W', prompt: 'Compositor alemán creador de la ópera El anillo del nibelungo y la cabalgata de las valquirias.', options: ['Richard Wagner', 'Carl Maria von Weber', 'Hugo Wolf', 'Émile Waldteufel'], answer: 0 },
+  { letter: 'W', prompt: 'Compositor alemán del ciclo de óperas El anillo del nibelungo, que incluye La cabalgata de las valquirias: Richard ___.', options: ['Wagner', 'Weber', 'Wolf', 'Waldteufel'], answer: 0 },
   { letter: 'W', prompt: 'Nombre de pila del inmortal genio musical Mozart.', options: ['Wolfgang', 'Wilhelm', 'Walter', 'Werner'], answer: 0 },
-  { letter: 'W', prompt: 'Compositor legendario de bandas sonoras como Star Wars, Harry Potter y Jurassic Park.', options: ['John Williams', 'Richard Wagner', 'Carl Maria von Weber', 'Andrew Lloyd Webber'], answer: 0 },
+  { letter: 'W', prompt: 'Compositor legendario de bandas sonoras como Star Wars, Harry Potter y Jurassic Park: John ___.', options: ['Williams', 'Wagner', 'Weber', 'Webber'], answer: 0 },
   { letter: 'W', prompt: 'Compositor romántico alemán autor de la ópera El cazador furtivo: Carl Maria von ___.', options: ['Weber', 'Wagner', 'Webern', 'Wolf'], answer: 0 },
-  { letter: 'W', prompt: 'Danza austríaca rápida en 3/4 emparentada con el vals: danza de ___.', options: ['Walzer', 'Wolf', 'Webern', 'Wandlung'], answer: 0 },
+  { letter: 'W', prompt: 'Palabra alemana que designa al vals, como en los títulos originales de Johann Strauss.', options: ['Walzer', 'Polka', 'Marsch', 'Ländler'], answer: 0 },
 
   // --- LETRA X ---
   { letter: 'X', prompt: 'Instrumento de percusión con láminas de madera afinadas que se percuten con baquetas.', options: ['Xilófono', 'Xalam', 'Xaphoon', 'Xeremia'], answer: 0 },
-  { letter: 'X', prompt: 'Contiene X: instrumento de viento inventado por Adolphe Sax muy usado en jazz y bandas.', options: ['Saxofón', 'Xaphoon', 'Xilófono', 'Xalam'], answer: 0 },
+  { letter: 'X', prompt: 'Contiene X: instrumento de viento inventado por Adolphe Sax muy usado en jazz y bandas.', options: ['Saxofón', 'Clarinete', 'Fagot', 'Oboe'], answer: 0 },
   { letter: 'X', prompt: 'Contiene X: acción de expulsar el aire de los pulmones para hacer vibrar un instrumento de viento.', options: ['Exhalar', 'Inspirar', 'Golpear', 'Frotar'], answer: 0 },
-  { letter: 'X', prompt: 'Contiene X: concierto que concluye con grandes ovaciones y aplausos del público.', options: ['Exitoso', 'Apagado', 'Silencioso', 'Raro'], answer: 0 },
-  { letter: 'X', prompt: 'Contiene X: nivel de virtuosismo y precisión técnica que demanda una obra difícil.', options: ['Exigencia', 'Extensión', 'Exilio', 'Éxtasis'], answer: 0 },
+  { letter: 'X', prompt: 'Contiene X: lo que el músico transmite con matices, fraseo y articulación al interpretar.', options: ['Expresión', 'Afinación', 'Digitación', 'Lectura'], answer: 0 },
+  { letter: 'X', prompt: 'Contiene X: país donde nacieron el mariachi y el son jarocho.', options: ['México', 'Perú', 'Chile', 'Cuba'], answer: 0 },
 
   // --- LETRA Y ---
   { letter: 'Y', prompt: 'Instrumento de percusión de origen africano con forma de copa, también llamado djembe.', options: ['Yembé', 'Yunque', 'Yaraví', 'Yodel'], answer: 0 },
   { letter: 'Y', prompt: 'Cantautor y guitarrista legendario del folclore argentino: Atahualpa ___.', options: ['Yupanqui', 'Yerba', 'Yamandú', 'Yrigoyen'], answer: 0 },
-  { letter: 'Y', prompt: 'Contiene Y: director de orquesta que orienta y conduce con su batuta.', options: ['Guía y Conductor', 'Copista', 'Luthier', 'Atrilero'], answer: 0 },
-  { letter: 'Y', prompt: 'Contiene Y: cadencia rítmica de tango creada por Osvaldo Pugliese: La ___.', options: ['Yumba', 'Yunta', 'Yapa', 'Yerba'], answer: 0 },
+  { letter: 'Y', prompt: 'Canto tradicional de los Alpes que alterna rápidamente la voz de pecho y el falsete.', options: ['Yodel', 'Yaraví', 'Yembé', 'Yupanqui'], answer: 0 },
+  { letter: 'Y', prompt: 'Contiene Y: país de la guarania, género creado por José Asunción Flores.', options: ['Paraguay', 'Bolivia', 'Chile', 'Perú'], answer: 0 },
   { letter: 'Y', prompt: 'Contiene Y: al maestro Juan D’Arienzo lo apodaban el ___ del compás.', options: ['Rey', 'Príncipe', 'Duque', 'Conde'], answer: 0 },
 
   // --- LETRA Z ---
@@ -1797,9 +1900,24 @@ const ROSCO_QUESTIONS = [
   { letter: 'Z', prompt: 'Danza lírica del folclore argentino que se baila ondeando pañuelos en el aire.', options: ['Zamba', 'Zarzuela', 'Zumba', 'Zodíaco'], answer: 0 },
   { letter: 'Z', prompt: 'Género lírico y teatral español que combina partes habladas con números cantados.', options: ['Zarzuela', 'Zamba', 'Zapateo', 'Zortziko'], answer: 0 },
   { letter: 'Z', prompt: 'Golpe rítmico con los pies característico del malambo argentino.', options: ['Zapateo', 'Zamba', 'Zarzuela', 'Zumbido'], answer: 0 },
-  { letter: 'Z', prompt: 'Compositor alemán de bandas sonoras célebres como Gladiador, El Rey León e Interstellar.', options: ['Hans Zimmer', 'Frank Zappa', 'Domenico Zipoli', 'Pablo Zabaleta'], answer: 0 },
+  { letter: 'Z', prompt: 'Compositor alemán de bandas sonoras célebres como Gladiador, El Rey León e Interstellar: Hans ___.', options: ['Zimmer', 'Zappa', 'Zipoli', 'Zabaleta'], answer: 0 },
 ];
-const ROSCO_LETTERS = [...new Set(ROSCO_QUESTIONS.map((q) => q.letter))];
+// Banco de Rosco según el idioma (el inglés está alineado por índice con el español).
+function roscoBankForLang() {
+  return getLang() === 'en' && ROSCO_QUESTIONS_EN.length === ROSCO_QUESTIONS.length ? ROSCO_QUESTIONS_EN : ROSCO_QUESTIONS;
+}
+let ROSCO_LETTERS = [...new Set(roscoBankForLang().map((q) => q.letter))];
+onLangChange(() => { ROSCO_LETTERS = [...new Set(roscoBankForLang().map((q) => q.letter))]; });
+// Verificación automática del contenido en inglés (solo informa en la consola).
+try {
+  const contentProblems = [
+    ...validateRoscoBank(ROSCO_QUESTIONS_EN),
+    ...validateParallelBank(ROSCO_QUESTIONS, ROSCO_QUESTIONS_EN, 'rosco'),
+    ...validateParallelBank(MUSIC_TRIVIA.historia, MUSIC_TRIVIA_EN.historia, 'trivia-historia'),
+    ...validateParallelBank(MUSIC_TRIVIA.lenguaje, MUSIC_TRIVIA_EN.lenguaje, 'trivia-lenguaje'),
+  ];
+  if (contentProblems.length) console.warn('[i18n] Revisar contenido en inglés:', contentProblems);
+} catch (e) { /* noop */ }
 
 // Elige preguntas evitando repetir las de partidas anteriores (se guarda en localStorage).
 function pickFresh(key, indices, count) {
@@ -1923,7 +2041,11 @@ function makeSymphonyQuestion(level, questionIndex) {
 }
 
 function quizBankFor(gameKey = quizGameKey, topic = selectedQuizTopic) {
-  return gameKey === 'rosco' ? ROSCO_QUESTIONS : (MUSIC_TRIVIA[topic] || MUSIC_TRIVIA.historia);
+  if (gameKey === 'rosco') return roscoBankForLang();
+  const es = MUSIC_TRIVIA[topic] || MUSIC_TRIVIA.historia;
+  if (getLang() !== 'en') return es;
+  const en = MUSIC_TRIVIA_EN[topic] || MUSIC_TRIVIA_EN.historia;
+  return en && en.length === es.length ? en : es;
 }
 
 function prepareQuizQuestion(raw) {
@@ -2019,12 +2141,15 @@ function beginSoloQuiz(gameKey, topic) {
   popups = [];
   const bank = quizBankFor(gameKey, topic);
   const quizDifficulty = QUIZ_DIFFICULTIES[selectedQuizDifficulty];
-  const order = buildQuizOrder(gameKey, topic, Math.min(quizDifficulty.questions, bank.length));
+  // Rosco solitario: maratón de roscos consecutivos con dificultad progresiva (los duelos no pasan por acá).
+  const marathon = gameKey === 'rosco' ? startRoscoMarathon() : null;
+  const order = marathon ? marathon.questions.map((_, i) => i) : buildQuizOrder(gameKey, topic, Math.min(quizDifficulty.questions, bank.length));
   st = {
     quiz: true, mode: 'solo', topic, order, round: 0, t: 0,
     total: order.length,
     timeLimit: gameKey === 'sinfonico' ? 10 : quizDifficulty.timeLimit, lives: quizDifficulty.lives,
     correctCount: 0, phase: 'question', qTime: 0, roscoResults: {},
+    marathon,
   };
   scene = 'play';
   setMusicTrack(GAME_MUSIC.sinfonico);
@@ -2032,12 +2157,77 @@ function beginSoloQuiz(gameKey, topic) {
   loadQuizQuestion();
 }
 
+// ---------- Rosco maratón (solo modo solitario) ----------
+const ROSCO_RANKING_MAX = 20000; // límite actual de las reglas del ranking para 'rosco' (no se modifica)
+const ROSCO_MARATHON_RECORD_KEY = 'oefv-rosco-maraton-record';
+const ROSCO_TRANSITION_TIME = 3.4;
+const roscoL = (es, en) => (getLang() === 'en' ? en : es);
+
+function startRoscoMarathon() {
+  const m = { lang: getLang() === 'en' ? 'en' : 'es', rosco: 1, completed: 0, roscoCorrect: 0, used: new Set(), questions: [], exhausted: false, record: null };
+  m.letters = [...ROSCO_LETTERS];
+  m.questions = buildMarathonRosco(m.lang, ROSCO_QUESTIONS, ROSCO_QUESTIONS_EN, m.letters, m.used, 1) || [];
+  return m;
+}
+
+// Se llama al terminar las letras de un rosco: si todas fueron correctas, pasa al siguiente.
+function finishMarathonRosco() {
+  const m = st.marathon;
+  if (m.roscoCorrect < st.total) { endGame(); return; }
+  m.completed++;
+  const next = buildMarathonRosco(m.lang, ROSCO_QUESTIONS, ROSCO_QUESTIONS_EN, m.letters, m.used, m.rosco + 1);
+  if (!next) { m.exhausted = true; endGame(); return; }
+  m.pending = next;
+  st.phase = 'rosco-complete';
+  st.transitionTime = 0;
+  playSfx(sfxClap);
+}
+
+function beginNextMarathonRosco() {
+  const m = st.marathon;
+  m.rosco++;
+  m.roscoCorrect = 0;
+  m.questions = m.pending;
+  m.pending = null;
+  st.order = m.questions.map((_, i) => i);
+  st.total = st.order.length;
+  st.round = 0;
+  st.roscoResults = {};
+  loadQuizQuestion();
+}
+
+function saveMarathonRecord() {
+  const m = st?.marathon;
+  if (!m) return;
+  const prev = readStoredJSON(ROSCO_MARATHON_RECORD_KEY, { score: 0, roscos: 0, correct: 0 }, (v) => v && typeof v === 'object');
+  m.record = {
+    score: Math.max(prev.score || 0, score),
+    roscos: Math.max(prev.roscos || 0, m.completed),
+    correct: Math.max(prev.correct || 0, st.correctCount),
+    newScore: score > (prev.score || 0),
+  };
+  storageSet(ROSCO_MARATHON_RECORD_KEY, JSON.stringify({ score: m.record.score, roscos: m.record.roscos, correct: m.record.correct }));
+}
+
+// Informe en consola del banco del maratón (cantidad por nivel y máximo de roscos completos posibles).
+try {
+  ['es', 'en'].forEach((lang) => {
+    const letters = [...new Set((lang === 'en' ? ROSCO_QUESTIONS_EN : ROSCO_QUESTIONS).map((item) => item.letter))];
+    const s = marathonStats(lang, ROSCO_QUESTIONS, ROSCO_QUESTIONS_EN, letters);
+    console.info(`[rosco-maratón] ${lang}: ${s.total} preguntas · por nivel ${s.byTier.join('/')} · hasta ${s.maxRoscos} roscos completos`);
+  });
+} catch (e) { /* solo informativo */ }
+
 function loadQuizQuestion() {
+  if (st.quiz && st.marathon && st.round >= st.total) {
+    finishMarathonRosco();
+    return;
+  }
   if (!st.quiz || st.round >= st.total) {
     endGame();
     return;
   }
-  const raw = quizBankFor(game.key, st.topic)[st.order[st.round]];
+  const raw = st.marathon ? st.marathon.questions[st.order[st.round]] : quizBankFor(game.key, st.topic)[st.order[st.round]];
   st.question = prepareQuizQuestion(raw);
   st.phase = game.key === 'rosco' ? 'spin' : 'question';
   st.roscoSpin = game.key === 'rosco' ? makeRoscoSpin(st.question.letter) : null;
@@ -2057,6 +2247,7 @@ function answerSoloQuiz(index, timedOut = false) {
   }
   if (st.responseCorrect) {
     st.correctCount++;
+    if (st.marathon) st.marathon.roscoCorrect++;
     reward(W / 2, H * 0.48, 100, '¡Respuesta correcta!');
     playCorrectJingle();
   } else {
@@ -2275,6 +2466,9 @@ function updateQuiz(dt) {
         st.round++;
         loadQuizQuestion();
       }
+    } else if (st.phase === 'rosco-complete') {
+      st.transitionTime += dt;
+      if (st.transitionTime > ROSCO_TRANSITION_TIME) beginNextMarathonRosco();
     }
   }
   if (duel?.phase === 'question' && !duel.isHost) duel.elapsed += dt;
@@ -2792,7 +2986,9 @@ let selectedGuideInstrument = -1;
 
 function startLesson(i) {
   const def = LESSONS[i];
-  const questions = def.questions ? def.questions.map((question) => {
+  const enQuestions = getLang() === 'en' ? LESSON_QUESTIONS_EN[i] : null;
+  const sourceQuestions = def.questions && enQuestions && enQuestions.length === def.questions.length ? enQuestions : def.questions;
+  const questions = sourceQuestions ? sourceQuestions.map((question) => {
     const options = shuffled(question.options.map((label, index) => ({ label, correct: index === question.answer })));
     return { ...question, options: options.map((option) => option.label), answer: options.findIndex((option) => option.correct) };
   }) : null;
@@ -2957,6 +3153,10 @@ function update(dt) {
     welcomeState.slideElapsed += dt;
     return;
   }
+  if (scene === 'escuela-dirigir') {
+    conductingSchool.update(dt);
+    return;
+  }
   if (scene === 'orchestra-invite') {
     invitationElapsed += dt;
     invitationConfetti.forEach((piece) => {
@@ -2970,7 +3170,7 @@ function update(dt) {
     return;
   }
   if (scene === 'salieri-runner') {
-    if (!isMobilePortrait()) {
+    if (!isMobilePortrait() && !escapeIntroOpen) {
       salieriRunner.update(dt, W, H);
       handleSalieriRunnerEvents();
     }
@@ -3126,6 +3326,7 @@ function onTap(x, y) {
     return;
   }
   if (scene === 'salieri-runner') {
+    if (escapeIntroOpen) return;
     if (y >= H * 0.29) salieriRunner.jump();
     return;
   }
@@ -3174,6 +3375,11 @@ function handleKeyboardGameAction(event) {
       skipCredits();
       return true;
     }
+  }
+  if (scene === 'salieri-runner' && escapeIntroOpen) {
+    if (!event.repeat && (key === 'Enter' || event.code === 'Space')) closeSalieriEscapeIntro();
+    else if (key === 'Escape') { escapeIntroOpen = false; returnToMenu(); }
+    return true;
   }
   if (scene === 'salieri-runner') {
     if (salieriRunner.allyDialogOpen) {
@@ -3967,7 +4173,7 @@ function drawMenuProfileCard() {
 
 function drawMenuGameCard(gameIndex, x, y, w, h) {
   const configs = [
-    { title: ['DIRIGIR'], desc: ['Sé el director', 'de la orquesta'], color: '#1269F3', image: MENU_MASCOTS[0], action: openMeterSelect },
+    { title: ['DIRIGIR'], desc: ['Aprendé a dirigir', 'paso a paso'], color: '#1269F3', image: MENU_MASCOTS[0], action: openConductingSchool },
     { title: ['SEGUIR EL', 'RITMO'], desc: ['Sentí la música', 'y seguí el compás'], color: '#FF28CC', image: MENU_MASCOTS[1], action: () => openDifficultySelect(1) },
     { title: ['DESAFÍO', 'SINFÓNICO'], desc: ['Poné a prueba tu', 'oído musical'], color: '#1BD9AE', image: MENU_MASCOTS[2], action: () => openQuizSetup('sinfonico') },
     { title: ['ROSCO', 'MUSICAL'], desc: ['Respondé, completá', 'y ganá puntos'], color: '#FF9C24', image: MENU_MASCOTS[3], action: () => openQuizSetup('rosco') },
@@ -4098,7 +4304,7 @@ function drawEscapeMenuButton(y = H * 0.52 + 3 * U, h = Math.max(54 * U, H * 0.0
   text('¡ESCAPE DE SALIERI!', x + w * 0.62, y + h * 0.45, menuFitSize('¡ESCAPE DE SALIERI!', w * 0.62, 16, 13), '#fff');
   const escapeSub = 'CORRÉ, SALTÁ Y ESQUIVÁ SUS TRAVESURAS';
   text(escapeSub, x + w * 0.62, y + h * 0.78, menuFitSize(escapeSub, w * 0.66, 10, 10), '#FFD52B');
-  buttons.push({ x, y, w, h, fn: startSalieriEscape });
+  buttons.push({ x, y, w, h, fn: openSalieriEscapeFromMenu });
 }
 
 function drawMenu() {
@@ -5586,7 +5792,7 @@ function drawDuelLobby() {
   button('Salir de la sala', W * 0.22, H * 0.87, W * 0.56, H * 0.06, returnToMenu, '#3a4bd8', 14);
 }
 
-function drawRoscoWheel(spin, phase, results = {}) {
+function drawRoscoWheel(spin, phase, results = {}, marathonLayout = false) {
   const letters = ROSCO_LETTERS;
   const n = letters.length;
   const current = spin?.current || '?';
@@ -5596,8 +5802,13 @@ function drawRoscoWheel(spin, phase, results = {}) {
   if (phase === 'spin' && spin) big = spin.elapsed < ROSCO_SPIN_TIME ? 1 : Math.max(0, 1 - (spin.elapsed - ROSCO_SPIN_TIME) / 0.7);
   const lerp = (a, b) => a + (b - a) * big;
   const cx = W / 2;
-  const cy = lerp(H * 0.23, H * 0.40);
-  const radius = Math.min(W * lerp(0.33, 0.43), H * lerp(0.12, 0.22));
+  // En el maratón la ruleta queda siempre debajo de la barra de estado (puntero incluido).
+  const radius = marathonLayout
+    ? Math.min(W * lerp(0.30, 0.43), H * lerp(0.088, 0.21))
+    : Math.min(W * lerp(0.33, 0.43), H * lerp(0.12, 0.22));
+  const cy = marathonLayout
+    ? Math.max(lerp(H * 0.23, H * 0.46), H * 0.197 + radius * 1.16 + 14 * U)
+    : lerp(H * 0.23, H * 0.40);
   const k = radius / (H * 0.078);
   ctx.save();
   // Sombra y canto 3D del disco
@@ -5662,6 +5873,8 @@ function drawRoscoWheel(spin, phase, results = {}) {
   ctx.closePath(); ctx.fill();
   ctx.strokeStyle = '#fff'; ctx.lineWidth = 2 * U; ctx.stroke();
   ctx.restore();
+  // En el maratón, la etiqueta «EMPIEZA CON / CONTIENE» ya indica la letra durante la pregunta.
+  if (marathonLayout && big < 0.5 && phase !== 'spin') return;
   if (big < 0.5) text(phase === 'spin' ? '¡GIRANDO!' : `LETRA ${current}`, cx, cy + radius * 1.16 + 15 * U, 11, '#4df0ff');
   else text(spin && spin.elapsed >= ROSCO_SPIN_TIME ? `¡Letra ${current}!` : 'Girando la ruleta…', cx, cy + radius * 1.16 + 28 * U, 19, '#FFD52B');
 }
@@ -5679,19 +5892,48 @@ function drawQuizGame(bob) {
   const difficulty = QUIZ_DIFFICULTIES[difficultyKey] || QUIZ_DIFFICULTIES.medio;
   const difficultyTag = game.key === 'rosco' ? '' : ` · ${difficulty.label.toUpperCase()}`;
   const statusY = q.letter ? H * 0.15 : H * 0.18;
-  text(isDuel ? `DUELO · ${duel.code} · ${round + 1}/${total}${difficultyTag}` : `${game.key === 'rosco' ? 'ROSCO MUSICAL' : QUIZ_TOPICS.find((item) => item.key === topic)?.label || 'Desafío musical'} · ${round + 1}/${total}${difficultyTag}`, W / 2, statusY, 12, '#4df0ff');
+  const marathon = !isDuel && st.marathon;
+  if (marathon) {
+    // Barra de estado del maratón: tres fichas equilibradas, por encima de la ruleta.
+    const done = Object.keys(st.roscoResults || {}).length;
+    const chips = [
+      [`${roscoL('ROSCO', 'WHEEL')} ${marathon.rosco}`, tierLabel(marathon.rosco, getLang()), '#ffe14d', 11.5],
+      [roscoL('RESPONDIDAS', 'ANSWERED'), `${Math.min(done, total)}/${total}`, '#ffffff', 12.5],
+      [roscoL('COMPLETADOS', 'COMPLETED'), String(marathon.completed), '#ffe14d', 13.5],
+    ];
+    const chipW = W * 0.29, chipH = H * 0.048, chipY = H * 0.137, gap = (W - chipW * 3) / 4;
+    chips.forEach(([label, value, color, size], i) => {
+      const x = gap + i * (chipW + gap);
+      ctx.fillStyle = 'rgba(10,14,30,0.72)';
+      ctx.beginPath(); ctx.roundRect(x, chipY, chipW, chipH, 10 * U); ctx.fill();
+      ctx.strokeStyle = 'rgba(77,240,255,0.45)'; ctx.lineWidth = 1.2 * U; ctx.stroke();
+      text(label, x + chipW / 2, chipY + chipH * 0.38, 8.6, '#4df0ff');
+      text(value, x + chipW / 2, chipY + chipH * 0.86, size, color);
+    });
+  } else text(isDuel ? `DUELO · ${duel.code} · ${round + 1}/${total}${difficultyTag}` : `${game.key === 'rosco' ? 'ROSCO MUSICAL' : QUIZ_TOPICS.find((item) => item.key === topic)?.label || 'Desafío musical'} · ${round + 1}/${total}${difficultyTag}`, W / 2, statusY, 12, '#4df0ff');
   const roscoPhase = q.letter ? phase : null;
   const roscoResults = isDuel ? duel.roscoResults : st.roscoResults;
-  if (q.letter) drawRoscoWheel(isDuel ? duel.roscoSpin : st.roscoSpin, roscoPhase, roscoResults);
-  const questionTop = q.letter ? 0.42 : 0.25;
+  if (q.letter) drawRoscoWheel(isDuel ? duel.roscoSpin : st.roscoSpin, roscoPhase, roscoResults, !!marathon);
+  const questionTop = marathon && q.letter ? 0.44 : q.letter ? 0.42 : 0.25;
+  // Distribución vertical propia del maratón (los duelos conservan la suya).
+  const L = marathon && q.letter
+    ? { panelH: 0.105, timerY: 0.553, optTop: 0.57, optStep: 0.13, fbTop: 0.83, fbH: 0.135, fbText: 0.868 }
+    : { panelH: q.letter ? 0.105 : 0.14, timerY: q.letter ? 0.535 : 0.455, optTop: q.letter ? 0.555 : 0.49, optStep: q.letter ? 0.13 : 0.14, fbTop: q.letter ? 0.81 : 0.79, fbH: q.letter ? 0.14 : 0.15, fbText: q.letter ? 0.85 : 0.835 };
+  if (phase === 'rosco-complete') { drawRoscoCompleteOverlay(); return; }
   if (phase === 'spin') return;
   panel(W * 0.07, H * questionTop, W * 0.86, H * (q.letter ? 0.105 : 0.14), 0.83);
   wrappedText(q.prompt, W / 2, H * (questionTop + (q.letter ? 0.045 : 0.055)), W * 0.76, 20, 15, '#fff');
+  if (marathon && q.letter) {
+    // Distingue claramente «Empieza con» de «Contiene».
+    const contains = /^(Contiene|Contains) /.test(q.prompt);
+    const label = contains ? roscoL(`CONTIENE LA ${q.letter}`, `CONTAINS ${q.letter}`) : roscoL(`EMPIEZA CON ${q.letter}`, `STARTS WITH ${q.letter}`);
+    text(label, W / 2, H * (questionTop - 0.008), 10.5, contains ? '#ff9c24' : '#7ef0a0');
+  }
   if (phase === 'question' && (!isDuel || game.key === 'sinfonico')) {
     const timeLimit = isDuel ? (duel.timeLimit || 10) : st.timeLimit;
     const elapsed = isDuel ? duel.elapsed : st.qTime;
     const remaining = Math.max(0, 1 - elapsed / timeLimit);
-    const timerY = q.letter ? H * 0.535 : H * 0.455;
+    const timerY = H * L.timerY;
     ctx.fillStyle = 'rgba(255,255,255,0.25)'; ctx.fillRect(W * 0.12, timerY, W * 0.76, 5 * U);
     ctx.fillStyle = '#ffe14d'; ctx.fillRect(W * 0.12, timerY, W * 0.76 * remaining, 5 * U);
     if (game.key === 'sinfonico') text(`${Math.max(0, Math.ceil(timeLimit - elapsed))} s`, W * 0.9, timerY - 5 * U, 10, '#ffe14d', 'right');
@@ -5705,19 +5947,41 @@ function drawQuizGame(bob) {
       const correctIndex = isDuel ? duel.correctIndex : q.answerIndex;
       state = i === correctIndex ? 'correct' : (isDuel ? i === duel.myAnswer : i === st.selectedAnswer) ? 'wrong' : '';
     }
-    drawQuizOptionCard(i, option, state, choose, q.letter ? 0.555 : 0.49, q.letter ? 0.13 : 0.14);
+    drawQuizOptionCard(i, option, state, choose, L.optTop, L.optStep);
   });
   if (isDuel && phase === 'question' && answered) {
     text('¡Respuesta enviada! Esperando al rival…', W / 2, H * 0.82, 14, '#ffe14d');
   } else if (phase === 'feedback') {
     const fact = isDuel ? duel.fact : q.fact;
-    panel(W * 0.07, H * (q.letter ? 0.81 : 0.79), W * 0.86, H * (q.letter ? 0.14 : 0.15), 0.88);
-    wrappedText(fact || (isDuel ? '¡Siguiente pregunta en breve!' : '¡Vamos con la próxima!'), W / 2, H * (q.letter ? 0.85 : 0.835), W * 0.78, 21, 15, '#ffe14d');
+    panel(W * 0.07, H * L.fbTop, W * 0.86, H * L.fbH, 0.88);
+    wrappedText(fact || (isDuel ? '¡Siguiente pregunta en breve!' : '¡Vamos con la próxima!'), W / 2, H * L.fbText, W * 0.78, 21, 15, '#ffe14d');
     if (isDuel) {
       const scores = duel.roundScores || [];
       if (scores.length) text(scores.map((player) => `${player.name}: ${player.score}`).join('   ·   '), W / 2, H * 0.93, 12, '#fff');
     }
   }
+}
+
+// Felicitación breve entre roscos del maratón; continúa sola tras la pausa.
+function drawRoscoCompleteOverlay() {
+  const m = st.marathon;
+  const k = Math.min(1, st.transitionTime / 0.35);
+  ctx.save();
+  ctx.globalAlpha = k;
+  ctx.fillStyle = 'rgba(8,10,28,0.78)';
+  ctx.fillRect(0, 0, W, H);
+  drawNeonPanel(W * 0.08, H * 0.3, W * 0.84, H * 0.36, '#FFD52B', 'rgba(73,17,145,0.96)', 'rgba(17,20,67,0.98)');
+  title(roscoL('¡Rosco completado!', 'Wheel completed!'), W / 2, H * 0.385, 22);
+  wrappedText(roscoL('¡Excelente! Ahora las preguntas serán más difíciles.', 'Excellent! Now the questions will get harder.'), W / 2, H * 0.44, W * 0.72, 19, 14, '#ffffff');
+  text(roscoL(`Siguiente: rosco ${m.rosco + 1}`, `Next: wheel ${m.rosco + 1}`), W / 2, H * 0.53, 17, '#4df0ff');
+  text(roscoL(`Dificultad: ${tierLabel(m.rosco + 1, 'es')}`, `Difficulty: ${tierLabel(m.rosco + 1, 'en')}`), W / 2, H * 0.57, 13, '#ffe14d');
+  text(roscoL(`Puntaje acumulado: ${score}`, `Total score: ${score}`), W / 2, H * 0.62, 12, '#ffffff');
+  const remain = Math.max(0, ROSCO_TRANSITION_TIME - st.transitionTime);
+  ctx.fillStyle = 'rgba(255,255,255,0.2)';
+  ctx.fillRect(W * 0.2, H * 0.64, W * 0.6, 4 * U);
+  ctx.fillStyle = '#FFD52B';
+  ctx.fillRect(W * 0.2, H * 0.64, W * 0.6 * (remain / ROSCO_TRANSITION_TIME), 4 * U);
+  ctx.restore();
 }
 
 function drawPlay() {
@@ -5840,6 +6104,22 @@ function drawResult() {
   if (lastNewAward) {
     panel(W * 0.1, H * 0.26, W * 0.8, H * 0.04, 0.8);
     text(`¡NUEVO PREMIO! ${lastNewAward.icon} ${lastNewAward.name}`, W / 2, H * 0.287, 14, '#ffe14d');
+  }
+  const marathonResult = game.key === 'rosco' && !duel && st?.marathon;
+  if (marathonResult) {
+    // Resumen del maratón: total, roscos completados, aciertos y récord personal.
+    const m = st.marathon;
+    panel(W * 0.08, H * 0.3, W * 0.84, H * 0.175, 0.85);
+    text(m.exhausted
+      ? roscoL('¡Completaste todas las preguntas disponibles!', 'You answered every available question!')
+      : roscoL(`Rosco ${m.rosco} · ${tierLabel(m.rosco, 'es')}`, `Wheel ${m.rosco} · ${tierLabel(m.rosco, 'en')}`), W / 2, H * 0.33, 13, '#ffe14d');
+    text(roscoL(`Roscos completados: ${m.completed}  ·  Respuestas correctas: ${st.correctCount}`, `Wheels completed: ${m.completed}  ·  Correct answers: ${st.correctCount}`), W / 2, H * 0.365, 11.5, '#ffffff');
+    if (m.record) {
+      text(roscoL(`Récord personal: ${m.record.score} pts · ${m.record.roscos} roscos`, `Personal best: ${m.record.score} pts · ${m.record.roscos} wheels`), W / 2, H * 0.4, 11.5, m.record.newScore ? '#7ef0a0' : '#4df0ff');
+      if (m.record.newScore) text(roscoL('¡Nuevo récord personal!', 'New personal best!'), W / 2, H * 0.43, 12, '#7ef0a0');
+    }
+    if (m.exhausted) text(roscoL('Pronto sumaremos más preguntas para seguir el maratón.', 'More questions are coming to extend the marathon.'), W / 2, H * 0.46, 9.5, '#cfd6ff');
+    else if (score > ROSCO_RANKING_MAX) text(roscoL(`El ranking registra hasta ${ROSCO_RANKING_MAX} pts.`, `The leaderboard records up to ${ROSCO_RANKING_MAX} pts.`), W / 2, H * 0.46, 9.5, '#cfd6ff');
   }
   if (duel?.finalScores?.length) {
     const sortedScores = [...duel.finalScores].sort((a, b) => b.score - a.score);
@@ -6725,7 +7005,13 @@ function drawSalieriAllyDialog() {
     () => salieriRunner.closeAllyDialog(), '#22bd83', 10.5);
 }
 
+function formatRunTime(seconds) {
+  const s = Math.max(0, Math.floor(seconds || 0));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
 function drawSalieriEscape() {
+  if (escapeIntroOpen) { drawSalieriEscapeIntro(); return; }
   syncRunnerAvatar();
   salieriRunner.draw(ctx, W, H, U, time);
   panel(6 * U, 6 * U, W - 12 * U, 36 * U, 0.8);
@@ -6734,9 +7020,13 @@ function drawSalieriEscape() {
   ctx.beginPath(); ctx.rect(46 * U, 5 * U, 70 * U, 34 * U); ctx.clip();
   text(playerName, 47 * U, 22 * U, 9.5, '#fff', 'left');
   ctx.restore();
-  text(`PTS ${Math.floor(salieriRunner.score)}`, W * 0.36, 25 * U, 8.5, '#ffe45d');
-  text(`♪ ${salieriRunner.notes}`, W * 0.49, 25 * U, 8.5, '#fff');
-  text(`RÉC ${Number(storageGet(ESCAPE_BEST_KEY) || 0)}`, W * 0.64, 25 * U, 8, '#bdeeff');
+  // Indicadores: puntos, corcheas, fase, tiempo de supervivencia y récord.
+  const en = getLang() === 'en';
+  text(`PTS ${Math.floor(salieriRunner.score)}`, W * 0.3, 25 * U, 8.5, '#ffe45d');
+  text(`♪ ${salieriRunner.notes}`, W * 0.39, 25 * U, 8.5, '#fff');
+  text(`${en ? 'PHASE' : 'FASE'} ${salieriRunner.phase}`, W * 0.47, 25 * U, 8.5, '#7deaff');
+  text(`⏱ ${formatRunTime(salieriRunner.time)}`, W * 0.555, 25 * U, 8.5, '#fff');
+  text(`${en ? 'BEST' : 'RÉC'} ${Number(storageGet(ESCAPE_BEST_KEY) || 0)}`, W * 0.645, 25 * U, 8, '#bdeeff');
   panel(W - 111 * U, 45 * U, 105 * U, 21 * U, 0.9);
   for (let i = 0; i < 5; i++) {
     text('♪', (W - 102 * U) + i * 19 * U, 60 * U, 15, i < salieriRunner.lives ? '#ffe45d' : '#615a72');
@@ -6778,8 +7068,15 @@ function drawSalieriEscape() {
     title('¡FIN DEL CONCIERTO!', W / 2, H * 0.245, 21, '#ffe45d');
     text(`${Math.floor(salieriRunner.score)} puntos   ·   Récord ${Number(storageGet(ESCAPE_BEST_KEY) || 0)}`,
       W / 2, H * 0.385, 13, '#fff');
-    text(`Distancia ${Math.floor(salieriRunner.distance)} m   ·   Notas ${salieriRunner.notes}   ·   Obstáculos ${salieriRunner.dodges}`,
-      W / 2, H * 0.49, 11.5, '#bdeeff');
+    const enEnd = getLang() === 'en';
+    text(enEnd
+      ? `Phase ${salieriRunner.phase}   ·   Time ${formatRunTime(salieriRunner.time)}   ·   Notes ${salieriRunner.notes}`
+      : `Fase ${salieriRunner.phase}   ·   Tiempo ${formatRunTime(salieriRunner.time)}   ·   Corcheas ${salieriRunner.notes}`,
+      W / 2, H * 0.455, 11.5, '#bdeeff');
+    text(enEnd
+      ? `Distance ${Math.floor(salieriRunner.distance)} m   ·   Obstacles dodged ${salieriRunner.dodges}`
+      : `Distancia ${Math.floor(salieriRunner.distance)} m   ·   Obstáculos esquivados ${salieriRunner.dodges}`,
+      W / 2, H * 0.52, 10.5, '#bdeeff');
     const earned = salieriNewAchievements.map((id) => ESCAPE_ACHIEVEMENT_LABELS[id]).filter(Boolean);
     const rewardText = earned.length ? `Logros: ${earned.slice(0, 2).join(' · ')}` : '¡Cada intento te acerca a un nuevo logro!';
     wrappedText(rewardText, W / 2, H * 0.61, W * 0.76, 17, 10.5, '#ffe45d');
@@ -6909,6 +7206,7 @@ function render() {
   else if (scene === 'credits') drawCredits();
   else if (scene === 'menu') drawMenu();
   else if (scene === 'meter-select') drawMeterSelect();
+  else if (scene === 'escuela-dirigir') conductingSchool.draw();
   else if (scene === 'difficulty-select') drawDifficultySelect();
   else if (scene === 'quiz-setup') drawQuizSetup();
   else if (scene === 'quiz-room') drawQuizRoom();

@@ -48,6 +48,7 @@ const EN = {
   'DIRIGIR': 'CONDUCT', 'SEGUIR EL': 'FOLLOW THE', 'RITMO': 'RHYTHM', 'DESAFÍO': 'SYMPHONIC', 'SINFÓNICO': 'CHALLENGE',
   'ROSCO': 'MUSICAL', 'MUSICAL': 'WHEEL',
   'Sé el director': 'Be the conductor', 'de la orquesta': 'of the orchestra',
+  'Aprendé a dirigir': 'Learn to conduct', 'paso a paso': 'step by step',
   'Sentí la música': 'Feel the music', 'y seguí el compás': 'and keep the beat',
   'Poné a prueba tu': 'Put your musical', 'oído musical': 'ear to the test',
   'Respondé, completá': 'Answer, complete', 'y ganá puntos': 'and earn points',
@@ -328,7 +329,29 @@ const EN = {
   'Con el apoyo de': 'With the support of', 'Saltar ▶': 'Skip ▶',
   // Errores
   '🎻 Algo desafinó en la orquesta': '🎻 Something went out of tune in the orchestra',
+  '⚠ No se pudo guardar en este dispositivo (almacenamiento lleno o bloqueado)': '⚠ Could not save on this device (storage full or blocked)',
+  '⚠ No se pudo guardar el puntaje para el ranking (almacenamiento lleno o bloqueado)': '⚠ Could not save the score for the leaderboard (storage full or blocked)',
+  // Instrucciones del Escape de Salieri
+  '¡Escape de Salieri!': 'Escape from Salieri!',
+  '¡Recolectá las corcheas!': 'Collect the eighth notes!', 'Sumá puntos durante tu aventura': 'Score points on your adventure',
+  '¡Evitá los obstáculos!': 'Avoid the obstacles!', 'Esquivá los estuches y atriles': 'Dodge the cases and music stands',
+  '¡Cuidado con Salieri!': 'Watch out for Salieri!', 'No dejes que te atrape': 'Don’t let him catch you',
+  '📱 Tocá la pantalla para saltar': '📱 Tap the screen to jump',
+  '💻 Espacio o ↑ para saltar · P para pausa': '💻 Space or ↑ to jump · P to pause',
+  '¡Comenzar a jugar!': 'Start playing!',
+  // Mensajes dinámicos de clases y desafíos
+  '¡Excelente! Lo repetiste igual que el ejemplo.': 'Excellent! You repeated it just like the example.',
+  'fuerte, suave': 'strong, weak', 'fuerte, suave, suave': 'strong, weak, weak', 'fuerte, suave, medio, suave': 'strong, weak, medium, weak',
 };
+
+// Nombres de notas del solfeo a cifrado inglés (DO₄ → C4).
+const SOLFEGE_EN = { DO: 'C', RE: 'D', MI: 'E', FA: 'F', SOL: 'G', LA: 'A', SI: 'B' };
+const SUBSCRIPT = { '₀': '0', '₁': '1', '₂': '2', '₃': '3', '₄': '4', '₅': '5', '₆': '6', '₇': '7', '₈': '8', '₉': '9' };
+function noteNameEn(name) {
+  const m = String(name).trim().match(/^(DO|RE|MI|FA|SOL|LA|SI)(.*)$/);
+  if (!m) return name;
+  return SOLFEGE_EN[m[1]] + m[2].replace(/[₀-₉]/g, (d) => SUBSCRIPT[d]);
+}
 
 // Patrones para textos con números o partes variables. Los grupos capturados se traducen a su vez.
 const PATTERNS = [
@@ -367,6 +390,16 @@ const PATTERNS = [
   [/^(\d+) pendientes?$/, (m) => `${m[1]} pending`],
   [/^(\d+) por sincronizar$/, (m) => `${m[1]} to sync`],
   [/^(.+) pts o (\d+) victorias$/, (m) => `${m[1].replace('.', ',')} pts or ${m[2]} wins`],
+  [/^La respuesta era: (.+)\.$/, (m) => `The answer was: ${t(m[1])}.`],
+  [/^¿Dónde ubicarías el (.+)\?$/, (m) => {
+    const cap = m[1].charAt(0).toUpperCase() + m[1].slice(1);
+    return `Where would you place the ${t(cap).toLowerCase()}?`;
+  }],
+  [/^(\d+) pulsos?$/, (m) => `${m[1]} beat${m[1] === '1' ? '' : 's'}`],
+  [/^(\d+) pulsos? regulares\. Contá el espacio parejo entre cada marca\.$/, (m) => `${m[1]} steady beat${m[1] === '1' ? '' : 's'}. Count the even space between each mark.`],
+  [/^La melodía fue (.+)\. Aguda = sube; grave = baja\.$/, (m) => `The melody went ${m[1]}. Higher = up; lower = down.`],
+  [/^El patrón fue: (.+)\. “ti-ti” son dos sonidos rápidos; el silencio también ocupa tiempo\.$/, (m) => `The pattern was: ${t(m[1])}. “ti-ti” is two quick sounds; a rest also takes up time.`],
+  [/^La melodía era: (.+)$/, (m) => `The melody was: ${m[1].split(' – ').map(noteNameEn).join(' – ')}`],
   [/^Eran (\d+) sonidos y tocaste (\d+)\. ¡Contá con el pulso!$/, (m) => `There were ${m[1]} sounds and you played ${m[2]}. Count with the beat!`],
 ];
 

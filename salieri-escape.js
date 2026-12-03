@@ -1,4 +1,22 @@
-import { t } from './i18n.js';
+import { t, getLang } from './i18n.js';
+const L = (es, en) => (getLang() === 'en' ? en : es);
+// ---------- Runner infinito: progresión por fases ----------
+// Una fase dura PHASE_LENGTH segundos; las fases se generan sin fin.
+export const PHASE_LENGTH = 40;
+// Velocidad (px por unidad de escala/s): sube suave y se aproxima a un tope; nunca lo supera.
+const SPEED_START = 190;
+const SPEED_MAX = 330;
+const SPEED_CURVE = 320; // segundos característicos de la curva (más alto = subida más lenta)
+// Separación mínima entre obstáculos (s): baja por fase hasta un piso que siempre deja reaccionar.
+const GAP_FLOOR_START = 1.9;
+const GAP_FLOOR_STEP = 0.05;
+const GAP_FLOOR_MIN = 1.45;
+// Combinaciones dobles: probabilidad que crece por fase hasta un máximo.
+const PAIR_CHANCE_MAX = 0.42;
+// Salieri: intervalo entre apariciones (s) que se acorta por fase hasta un mínimo.
+const SALIERI_GAP_START = 46;
+const SALIERI_GAP_MIN = 24;
+const speedFor = (time) => Math.min(SPEED_MAX, SPEED_START + (SPEED_MAX - SPEED_START) * (1 - Math.exp(-time / SPEED_CURVE)));
 const OBSTACLES = ['low-stand', 'high-stand', 'violin-case', 'cello-case', 'bench', 'drum', 'sheet-pile', 'rolling-case', 'flying-sheets'];
 const STAGE_NAMES = ['ESCUELA DE MÚSICA', 'TEATRO CLÁSICO', 'VIENA MUSICAL', 'GRAN CONCIERTO'];
 const STAGE_COLORS = ['#16a67b', '#e15357', '#ed9e49', '#8173ee'];
@@ -86,6 +104,7 @@ export class SalieriEscapeGame {
     this.salieriFriendlyVisits = Math.max(0, Math.floor(Number(salieriFriendlyVisits) || 0));
     this.allyAchievementUnlocked = !!allyUnlocked || this.allyAchievementUnlocked;
     this.allyUnlocked = false;
+    this.postAllyVisits = 0;
     this.allyDialogOpen = false;
     this.allyDialogPage = 0;
     this.shieldCharges = 0;
@@ -127,11 +146,14 @@ export class SalieriEscapeGame {
     this.intenseWave = false;
     this.waveTimer = 7 + Math.random() * 5;
     this.difficultyStage = 0;
+    this.phase = 1;
+    this.prevSceneIndex = 0;
+    this.sceneChangedAt = -10;
     this.events = [];
     this.spawnTimer = 1.8;
     this.noteTimer = 1.9;
     this.sceneIndex = 0;
-    this.tempoMessage = 'ANDANTE · ¡A correr!';
+    this.tempoMessage = L('¡Fase 1! · ¡A correr!', 'Phase 1! · Run!');
     this.tempoMessageTimer = 2.6;
     this.windTimer = 0;
     this.speedSurgeTimer = 0;
@@ -257,7 +279,7 @@ export class SalieriEscapeGame {
     const airtime = (2 * jumpImpulse) / gravity;
     const widestObstacle = playerH * 0.88;
     const safeReactionDelay = airtime + 0.38 + widestObstacle / speed;
-    const stageFloor = [1.9, 1.82, 1.74, 1.68, 1.64][this.difficultyStage] || 1.64;
+    const stageFloor = Math.max(GAP_FLOOR_MIN, GAP_FLOOR_START - (this.phase - 1) * GAP_FLOOR_STEP);
     return Math.max(safeReactionDelay, stageFloor);
   }
 
@@ -269,7 +291,8 @@ export class SalieriEscapeGame {
     ];
     if (stage >= 1) patterns.push({ id: 'single-medium', bands: ['medium'] });
     if (stage >= 2) patterns.push({ id: 'single-high', bands: ['high'] });
-    const pairChance = [0.03, 0.14, 0.24, 0.3, 0.32][stage] + (this.intenseWave ? 0.08 : 0);
+    const basePair = [0.03, 0.14, 0.24, 0.3, 0.32][stage] + Math.max(0, this.phase - 5) * 0.015;
+    const pairChance = Math.min(PAIR_CHANCE_MAX, basePair + (this.intenseWave ? 0.08 : 0));
     if (Math.random() < pairChance) {
       patterns.push({ id: 'pair-low-medium', bands: ['low', 'medium'] });
       if (stage >= 2) patterns.push({ id: 'pair-medium-high', bands: ['medium', 'high'] });
@@ -343,7 +366,12 @@ export class SalieriEscapeGame {
   beginSalieriAppearance() {
     this.appearances += 1;
     this.salieriChallengeId += 1;
-    const friendly = this.allyUnlocked;
+    // Ya aliado, Salieri alterna visitas de ayuda con «desafíos amistosos» generados.
+    let friendly = this.allyUnlocked;
+    if (this.allyUnlocked) {
+      this.postAllyVisits = (this.postAllyVisits || 0) + 1;
+      friendly = this.postAllyVisits % 2 === 1;
+    }
     const encounter = friendly ? null : (SALIERI_ENCOUNTERS[this.encountersStarted] || null);
     if (encounter) {
       this.currentEncounter = this.encountersStarted + 1;
@@ -351,16 +379,18 @@ export class SalieriEscapeGame {
       this.nextSalieriAt = SALIERI_ENCOUNTERS[this.encountersStarted]?.at ?? Infinity;
     } else {
       this.currentEncounter = 0;
-      this.nextSalieriAt = this.time + 28 + Math.random() * 18;
+      this.nextSalieriAt = this.time + this.salieriGap();
     }
+    // Tras los tres desafíos guionados, Salieri sigue apareciendo con secuencias generadas.
+    const generated = !friendly && !encounter;
     this.salieri = {
       active: true,
       time: 0,
       exitTime: 0,
-      trick: friendly ? 'friendly-help' : encounter?.trick || 'grand-finale',
-      message: friendly ? '¡SALIERI TE AYUDA!' : (encounter?.opening || '¡ESTA SERÁ MI ÚLTIMA PRUEBA!'),
+      trick: friendly ? 'friendly-help' : generated ? 'rhythm-line' : encounter.trick,
+      message: friendly ? '¡SALIERI TE AYUDA!' : generated ? (this.allyUnlocked ? L('¡UN DESAFÍO AMISTOSO! ¡A VER ESE RITMO!', 'A FRIENDLY CHALLENGE! SHOW ME YOUR RHYTHM!') : L('¡OTRA VEZ YO! ¿PODRÁS CON ESTE RITMO?', 'ME AGAIN! CAN YOU HANDLE THIS RHYTHM?')) : encounter.opening,
       victory: encounter?.victory || '¡DESAFÍO SUPERADO!',
-      pattern: encounter?.pattern || [],
+      pattern: generated ? this.generateSalieriPattern() : (encounter?.pattern || []),
       triggered: friendly,
       hit: false,
       rewarded: false,
@@ -376,6 +406,29 @@ export class SalieriEscapeGame {
       challengeId: this.salieri.challengeId,
       message: this.salieri.message,
     });
+  }
+
+  nextVisitFriendly() {
+    return this.allyUnlocked && ((this.postAllyVisits || 0) + 1) % 2 === 1;
+  }
+
+  // Intervalo hasta la próxima aparición: se acorta por fase, con un mínimo.
+  salieriGap() {
+    const base = Math.max(SALIERI_GAP_MIN, SALIERI_GAP_START - (this.phase - 1) * 2);
+    return base + Math.random() * 10;
+  }
+
+  // Secuencia de 3 a 5 obstáculos; cada uno se lanza con la separación segura habitual.
+  generateSalieriPattern() {
+    const length = Math.min(5, 3 + Math.floor((this.phase - 1) / 4));
+    const bands = ['low', 'medium', 'high'];
+    const pattern = [];
+    for (let i = 0; i < length; i += 1) {
+      const band = OBSTACLE_BANDS[bands[Math.floor(Math.random() * bands.length)]];
+      const choices = band.filter((kind) => kind !== pattern[pattern.length - 1]);
+      pattern.push(choices[Math.floor(Math.random() * choices.length)]);
+    }
+    return pattern;
   }
 
   resolveSalieriChallenge() {
@@ -403,7 +456,7 @@ export class SalieriEscapeGame {
       this.allyAchievementUnlocked = true;
       this.allyDialogOpen = true;
       this.allyDialogPage = 0;
-      this.nextSalieriAt = this.time + 28 + Math.random() * 18;
+      this.nextSalieriAt = this.time + this.salieriGap();
       this.emit('salieri-ally-unlocked', { encounter: 3, clean, permanent: true });
     }
   }
@@ -429,12 +482,12 @@ export class SalieriEscapeGame {
       this.shieldCharges = 1;
       this.shieldTimer = 12;
     } else if (help === 'slow') this.slowTimer = 3;
-    this.nextSalieriAt = this.time + 28 + Math.random() * 18;
+    this.nextSalieriAt = this.time + this.salieriGap();
     this.emit('salieri-help', { visits: this.salieriFriendlyVisits, help, lives: this.lives, notes: this.notes });
   }
 
   performTrick() {
-    if (this.allyUnlocked || this.salieri.friendly || this.salieri.triggered) return;
+    if (this.salieri.friendly || this.salieri.triggered) return;
     this.salieri.triggered = true;
     this.obstaclePatternQueue.length = 0;
     this.specialObstacleQueue = this.salieri.pattern.map((kind) => ({ kind, challengeId: this.salieri.challengeId }));
@@ -500,8 +553,23 @@ export class SalieriEscapeGame {
     if (this.shieldTimer <= 0) this.shieldCharges = 0;
     if (!this.salieri.active && this.salieri.exitTime > 0) this.salieri.exitTime = Math.max(0, this.salieri.exitTime - dt);
     this.time += dt;
-    const newScene = Math.min(3, Math.floor(this.time / 30));
-    if (newScene !== this.sceneIndex) this.sceneIndex = newScene;
+    // Fases infinitas: cada fase rota el escenario (cíclico) y endurece la generación.
+    const newPhase = 1 + Math.floor(this.time / PHASE_LENGTH);
+    if (newPhase !== this.phase) {
+      this.phase = newPhase;
+      const newScene = (newPhase - 1) % Math.max(1, this.backgrounds.length || 4);
+      if (newScene !== this.sceneIndex) {
+        this.prevSceneIndex = this.sceneIndex;
+        this.sceneIndex = newScene;
+        this.sceneChangedAt = this.time;
+      }
+      const salieriSoon = !this.salieri.active && Number.isFinite(this.nextSalieriAt) && this.nextSalieriAt - this.time < 12;
+      this.tempoMessage = salieriSoon
+        ? L(`¡Fase ${newPhase}! · ¡Salieri se acerca!`, `Phase ${newPhase}! · Salieri is coming!`)
+        : L(`¡Fase ${newPhase}!`, `Phase ${newPhase}!`);
+      this.tempoMessageTimer = 2.4;
+      this.emit('phase', { phase: newPhase });
+    }
 
     this.waveTimer -= dt;
     if (this.waveTimer <= 0) {
@@ -509,15 +577,14 @@ export class SalieriEscapeGame {
       this.waveTimer = this.intenseWave ? 5.5 + Math.random() * 4 : 9 + Math.random() * 8;
     }
 
+    // Etapa de patrones (0–4) para las tablas existentes; el mensaje visible es el de la fase.
     const phaseIndex = RUNNER_PHASES.findIndex((phase) => this.time < phase.until);
     const nextPhase = phaseIndex < 0 ? RUNNER_PHASES.length - 1 : phaseIndex;
     if (nextPhase !== this.difficultyStage) {
       this.difficultyStage = nextPhase;
-      this.tempoMessage = `${RUNNER_PHASES[nextPhase].name} · ¡seguí el compás!`;
-      this.tempoMessageTimer = 3;
       this.emit('stage', { stage: nextPhase, playbackRate: Math.min(1.22, 1 + nextPhase * 0.045) });
     }
-    const baseSpeed = Math.min(300 * scale, (190 + Math.min(this.time, 360) * 0.25) * scale);
+    const baseSpeed = speedFor(this.time) * scale;
     let speed = baseSpeed * (this.speedSurgeTimer > 0 ? 1.06 : 1);
     if (this.slowTimer > 0) speed *= 0.72;
     this.currentSpeed = speed;
@@ -604,7 +671,7 @@ export class SalieriEscapeGame {
     if (!this.salieri.active && Number.isFinite(this.nextSalieriAt) && !this.salieriWarningShown && this.time >= this.nextSalieriAt - 2) {
       this.salieriWarningTimer = 2;
       this.salieriWarningShown = true;
-      this.emit(this.allyUnlocked ? 'salieri-friendly-warning' : 'salieri-warning', { appearance: this.appearances + 1 });
+      this.emit(this.nextVisitFriendly() ? 'salieri-friendly-warning' : 'salieri-warning', { appearance: this.appearances + 1 });
     }
     if (!this.salieri.active && this.salieriWarningShown && this.salieriWarningTimer <= 0 && this.time >= this.nextSalieriAt) this.beginSalieriAppearance();
     let retireSalieri = false;
@@ -723,9 +790,10 @@ export class SalieriEscapeGame {
       ctx.drawImage(image, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, width, height);
       ctx.restore();
     };
-    if (this.sceneIndex > 0 && this.time % 30 < 1.2) {
-      drawImage(this.backgrounds[this.sceneIndex - 1], 1 - Math.min(1, (this.time % 30) / 1.2));
-      drawImage(current, Math.min(1, (this.time % 30) / 1.2));
+    const since = this.time - (this.sceneChangedAt ?? -10);
+    if (since >= 0 && since < 1.2) {
+      drawImage(this.backgrounds[this.prevSceneIndex], 1 - since / 1.2);
+      drawImage(current, since / 1.2);
     } else drawImage(current, 1);
     // Soft tint keeps the illustrated scenery behind the readable gameplay layer.
     ctx.fillStyle = 'rgba(224,229,239,0.16)';
@@ -902,7 +970,7 @@ export class SalieriEscapeGame {
     ctx.fillStyle = 'rgba(74,24,46,0.94)'; ctx.strokeStyle = '#ffe05c'; ctx.lineWidth = 2 * scale;
     ctx.beginPath(); ctx.roundRect(boxX, height * 0.22, boxW, boxH, 12 * scale); ctx.fill(); ctx.stroke();
     ctx.fillStyle = '#fff2ae'; ctx.textAlign = 'center'; ctx.font = `900 ${Math.max(12, height * 0.034)}px Nunito,sans-serif`;
-    ctx.fillText(t(this.allyUnlocked ? '¡SALIERI TE AYUDA!' : '¡CUIDADO! ¡LLEGA SALIERI!'), boxX + boxW / 2, height * 0.268, boxW * 0.94);
+    ctx.fillText(t(this.nextVisitFriendly() ? '¡SALIERI TE AYUDA!' : '¡CUIDADO! ¡LLEGA SALIERI!'), boxX + boxW / 2, height * 0.268, boxW * 0.94);
     ctx.restore();
   }
 
@@ -910,9 +978,10 @@ export class SalieriEscapeGame {
     const warningPose = this.salieriWarningTimer > 0 && !this.salieri.active && !this.allyUnlocked;
     const winningRetreat = this.finished && this.won;
     if (!this.salieri.active && this.salieri.exitTime <= 0 && !winningRetreat && !warningPose && !this.allyDialogOpen) return;
-    const t = winningRetreat ? this.retreatTime : (this.salieri.active ? this.salieri.time : this.salieri.exitTime);
-    const entrance = this.salieri.active ? Math.min(1, t / 0.5) : 1;
-    const retreat = winningRetreat ? Math.max(0, 1 - (t / 4.5))
+    // «phaseTime» (antes «t») para no tapar la función de traducción t() importada de i18n.js.
+    const phaseTime = winningRetreat ? this.retreatTime : (this.salieri.active ? this.salieri.time : this.salieri.exitTime);
+    const entrance = this.salieri.active ? Math.min(1, phaseTime / 0.5) : 1;
+    const retreat = winningRetreat ? Math.max(0, 1 - (phaseTime / 4.5))
       : this.salieri.active ? 1 : warningPose ? Math.min(1, Math.max(0.28, (2 - this.salieriWarningTimer) * 2.5))
         : Math.max(0, this.salieri.exitTime / 0.62);
     const poseKey = this.allyUnlocked && (this.salieri.friendly || this.allyDialogOpen || winningRetreat)
@@ -1017,7 +1086,8 @@ export class SalieriEscapeGame {
       }
       ctx.restore();
     });
-    if (this.tempoMessageTimer > 0) {
+    // Mensaje de fase: breve, sobre el carril superior; se oculta si está el aviso de Salieri en el mismo lugar.
+    if (this.tempoMessageTimer > 0 && this.salieriWarningTimer <= 0) {
       ctx.save();
       ctx.globalAlpha = Math.min(1, this.tempoMessageTimer * 1.4);
       ctx.fillStyle = 'rgba(20,20,53,0.76)';
