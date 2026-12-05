@@ -5,6 +5,14 @@ import { openTuner, openMetronome, openSponsors, maybeShowSponsorIntro, setMusic
 import { t, getLang, setLang, onLangChange, SLOGAN_EN } from './i18n.js';
 import { createConductingSchool } from './conducting-school.js';
 import { buildMarathonRosco, tierLabel, marathonStats } from './rosco-maraton.js';
+import {
+  ROSCO_LEVELS, LEVEL_INFO, stageParams, stageLabel, stageIndex, labelForStageIndex, levelName, buildRosco, bankStats,
+  markSeen, typedMatches, ACHIEVEMENTS, loadProgress, recordAnswer, recordRosco, loadLevelRecords, saveLevelRecord,
+} from './rosco-plus.js';
+import {
+  levelInfo, titleFor, nextTitle, getBonusXp, getStreak, registerPlayDay, nextStreakMilestone, todayChallenge, reportDailyResult,
+} from './home-progress.js';
+import { activeEvents } from './events-config.js';
 import { MUSIC_TRIVIA_EN, LESSON_QUESTIONS_EN, ROSCO_QUESTIONS_EN, validateRoscoBank, validateParallelBank } from './content-en.js';
 
 let instantDbInit = null;
@@ -133,7 +141,8 @@ let creditsLayout = false;
 let creditsElapsed = 0;
 
 function resize() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  // Hasta 2,5× la densidad real: textos e imágenes nítidos en pantallas de alta densidad sin sobrecargar equipos modestos.
+  const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
   const viewportWidth = window.innerWidth;
   const viewportHeight = window.innerHeight;
   const safeInsets = getComputedStyle(safeAreaProbe);
@@ -178,7 +187,9 @@ function resize() {
   canvas.style.width = viewportWidth + 'px';
   canvas.style.height = viewportHeight + 'px';
   canvas.style.background = '#090b19';
-  ctx.setTransform(dpr, 0, 0, dpr, gameViewportLeft * dpr, gameViewportTop * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, Math.round(gameViewportLeft * dpr), Math.round(gameViewportTop * dpr));
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   U = runnerLayout
     ? Math.min(W / 400, H / 225)
     : orchestraInfoLayout
@@ -216,15 +227,12 @@ function loadChromaKeySprite(name) {
         const green = pixels[i + 1];
         const blue = pixels[i + 2];
         const greenDominance = green - Math.max(red, blue);
-        if (greenDominance <= 16) continue;
-        const alpha = Math.max(0, 1 - greenDominance / 255);
-        if (alpha < 0.025) {
-          pixels[i + 3] = 0;
-          continue;
-        }
-        pixels[i] = Math.min(255, Math.round(red / alpha));
-        pixels[i + 1] = Math.max(0, Math.min(255, Math.round((green - (1 - alpha) * 255) / alpha)));
-        pixels[i + 2] = Math.min(255, Math.round(blue / alpha));
+        if (greenDominance <= 24) continue;
+        // Rampa corta: el verde comprimido del fondo (dominancia alta) queda 100 % transparente,
+        // y solo los bordes del personaje conservan una transición suave sin halo verde.
+        if (greenDominance >= 110) { pixels[i + 3] = 0; continue; }
+        const alpha = 1 - (greenDominance - 24) / 86;
+        pixels[i + 1] = Math.max(red, blue) + Math.round(greenDominance * 0.25); // quita el reflejo verde del borde
         pixels[i + 3] = Math.round(pixels[i + 3] * alpha);
       }
       cutoutContext.putImageData(frame, 0, 0);
@@ -403,6 +411,34 @@ const INSTRUMENTS = [
   { name: 'Trombón', img: loadImg('trombon'), sample: 'trombon', family: 'Viento-metal', clue: 'El tubo se alarga o acorta con una vara deslizante.' },
   { name: 'Bandoneón', img: loadImg('bandoneon'), sample: 'bandoneon', family: 'Viento-fuelle', clue: 'Instrumento de fuelle, esencial en el tango argentino; su sonido nace al abrir y cerrar el aire.' },
 ];
+// Instrumentos extra SOLO para personalizar el avatar (no entran en minijuegos ni en INSTRUMENTS).
+// Se guardan en profile.extraInstrument (clave de texto); profile.instrument sigue intacto para perfiles viejos.
+const PROFILE_EXTRA_INSTRUMENTS = [
+  { key: 'corno', name: 'Corno francés', img: loadImg('inst-corno'), family: 'Viento-metal' },
+  { key: 'tuba', name: 'Tuba', img: loadImg('inst-tuba'), family: 'Viento-metal' },
+  { key: 'fliscorno', name: 'Fliscorno', img: loadImg('inst-fliscorno'), family: 'Viento-metal' },
+  { key: 'piano', name: 'Piano', img: loadImg('inst-piano'), family: 'Teclado' },
+  { key: 'guitarra', name: 'Guitarra clásica', img: loadImg('inst-guitarra'), family: 'Cuerdas pulsadas' },
+];
+// Mismo orden que AVATARS (el León no es elegible en el perfil).
+const PROFILE_POSE_ANIMALS = ['zorro', 'nutria', 'buho', 'gato', 'perro', 'panda', 'conejo'];
+const profilePoseCache = new Map();
+function extraInstrumentByKey(key) {
+  return PROFILE_EXTRA_INSTRUMENTS.find((entry) => entry.key === key) || null;
+}
+function avatarPoseImage(avatarIndex, key) {
+  const animal = PROFILE_POSE_ANIMALS[Number(avatarIndex)];
+  if (!animal || !extraInstrumentByKey(key)) return null;
+  const id = `av-${animal}-${key}`;
+  if (!profilePoseCache.has(id)) profilePoseCache.set(id, loadImg(id));
+  return profilePoseCache.get(id);
+}
+// Imagen de cuerpo entero del avatar: con el instrumento extra si hay uno elegido y ya cargó.
+function avatarFullImage(avatarIndex) {
+  const base = (AVATARS[avatarIndex] || AVATARS[0]).img;
+  const pose = avatarPoseImage(avatarIndex, profile.extraInstrument);
+  return pose?.complete && pose.naturalWidth ? pose : base;
+}
 const ORCHESTRA_INFO_MUSICIANS = [
   { name: 'Violín', character: CHARACTERS[1].img, instrument: INSTRUMENTS[0].img },
   { name: 'Violonchelo', character: MENU_MASCOTS[4], instrument: INSTRUMENTS[4].img },
@@ -810,6 +846,7 @@ let playerName = storedPlayerName && !containsProfanity(storedPlayerName)
 storageSet('oefv-name', playerName);
 const profile = readStoredJSON('oefv-profile', { avatar: 0, instrument: 0 }, isPlainObject);
 profile.avatar = Math.max(0, Math.min(AVATARS.length - 2, Number(profile.avatar) || 0));
+if (!extraInstrumentByKey(profile.extraInstrument)) profile.extraInstrument = null;
 if (profile.composerVersion !== 2) {
   const oldComposerIndex = Number(profile.composer);
   const composerMigration = [0, 1, 0, 0, 0, 2, 3, 4, 5];
@@ -835,7 +872,14 @@ function selectProfileOption(group, index) {
   if (group === 'avatar') profile.avatar = index;
   else if (group === 'instrument') {
     profile.instrument = index;
+    profile.extraInstrument = null;
     playTone(INSTRUMENTS[index], 0.8);
+  } else if (group === 'extraInstrument') {
+    const extra = PROFILE_EXTRA_INSTRUMENTS[index];
+    if (extra) {
+      profile.extraInstrument = extra.key;
+      avatarPoseImage(profile.avatar, extra.key);
+    }
   }
   profilePulse = { group, index, ends: time + 0.48 };
   saveProfile();
@@ -1005,6 +1049,43 @@ function submitScore(game, score) {
 }
 let lastNewAward = null;
 let lastRankPos = 0;
+let runMaxCombo = 0; // mejor combo de la partida en curso (solo para el desafío del día)
+
+// ---------- Progreso de inicio: niveles, racha y desafío del día (XP adicional fuera del ranking) ----------
+const HL = (es, en) => (getLang() === 'en' ? en : es);
+const progressToast = document.createElement('div');
+progressToast.setAttribute('role', 'status');
+progressToast.style.cssText = 'position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:21;display:none;max-width:86vw;padding:9px 16px;border-radius:14px;background:rgba(20,16,52,.95);border:1px solid rgba(255,213,43,.7);color:#fff;font:800 14px Nunito,sans-serif;text-align:center;pointer-events:none;box-shadow:0 6px 18px rgba(0,0,0,.4);';
+document.body.appendChild(progressToast);
+const progressToastQueue = [];
+let progressToastTimer = 0;
+function showProgressToast(message) {
+  progressToastQueue.push(message);
+  if (progressToastTimer) return;
+  const next = () => {
+    const msg = progressToastQueue.shift();
+    if (!msg) { progressToast.style.display = 'none'; progressToastTimer = 0; return; }
+    progressToast.textContent = msg;
+    progressToast.style.display = 'block';
+    progressToastTimer = setTimeout(next, 2800);
+  };
+  next();
+}
+function homeProgressAfterRun(result, xpBefore) {
+  try {
+    const lang = getLang() === 'en' ? 'en' : 'es';
+    registerPlayDay().forEach((m) => showProgressToast(`${m.icon} ${m[lang]} · +${m.xp} XP`));
+    const daily = reportDailyResult(result);
+    if (daily) showProgressToast(HL(`🏆 ¡Desafío del día cumplido! +${daily.xp} XP`, `🏆 Daily challenge complete! +${daily.xp} XP`));
+    const before = levelInfo(xpBefore);
+    const after = levelInfo(totalPoints + getBonusXp());
+    if (after.level > before.level || after.prestige > before.prestige) {
+      showProgressToast(after.prestige > before.prestige
+        ? HL(`⭐ ¡Prestigio ★${after.prestige}!`, `⭐ Prestige ★${after.prestige}!`)
+        : HL(`⬆ ¡Nivel ${after.level}! ${titleFor(after.level, 'es')}`, `⬆ Level ${after.level}! ${titleFor(after.level, 'en')}`));
+    }
+  } catch (e) { /* el progreso de inicio es opcional: nunca debe cortar el cierre de la partida */ }
+}
 
 // ---------- State ----------
 const GAMES = [
@@ -1112,6 +1193,7 @@ let keyboardConductorHeld = false;
 let keyboardFocusIndex = -1;
 let keyboardFocusScene = '';
 let menuScroll = 0;
+let menuGamesAnchor = 0; // desplazamiento que deja «Elegí tu aventura» arriba (botón Juegos)
 let menuMaxScroll = 0;
 let menuScrollTop = 0;
 let menuNavTop = 0;
@@ -1368,7 +1450,9 @@ function finalizeSalieriRun(event) {
     storageSet(ESCAPE_LOCAL_SCORES_KEY, JSON.stringify(rows.slice(0, 20)));
   }
   submitScore('escape-salieri', value);
+  const xpBefore = totalPoints + getBonusXp();
   addTotal(value);
+  homeProgressAfterRun({ game: 'escape-salieri', score: value, phase: Number(salieriRunner.phase) || 1 }, xpBefore);
   if (event.won) recordGameWin();
   saveEscapeAchievements();
   escapeMusic.pause();
@@ -1473,6 +1557,9 @@ function startCountdown(onComplete, message = '¡Sebastián te desafía!') {
 }
 
 function returnToMenu() {
+  stopRoscoMedia();
+  roscoReview = null;
+  runMaxCombo = 0;
   countdownState = null;
   runnerLayout = false;
   escapeIntroOpen = false;
@@ -1546,9 +1633,20 @@ function endGame() {
   setMusicTrack(DEFAULT_MUSIC);
   // Maratón del Rosco: el ranking recibe como máximo su límite vigente; el total real se muestra igual.
   const marathonRun = game.key === 'rosco' && !duel && st?.marathon;
+  const xpBefore = totalPoints + getBonusXp();
+  stopRoscoMedia();
   if (marathonRun) saveMarathonRecord();
   submitScore(game.key, marathonRun ? Math.min(score, ROSCO_RANKING_MAX) : score);
+  // Tablas por nivel: solo cuando las reglas de InstantDB acepten 'rosco-<nivel>' (ver INSTANTDB_SECURITY.md).
+  if (marathonRun && ROSCO_LEVEL_BOARDS_ONLINE) submitScore(`rosco-${st.marathon.level}`, Math.min(score, ROSCO_RANKING_MAX));
   lastNewAward = addTotal(score);
+  if (!duel) {
+    homeProgressAfterRun({
+      game: game.key, score, correct: st?.correctCount || 0, roscos: st?.marathon?.completed || 0,
+      maxCombo: runMaxCombo, finished: true,
+    }, xpBefore);
+  }
+  runMaxCombo = 0;
   const firstSuccessfulConcert = score >= 100 && gamesWon === 0
     && storageGet(FIRST_CONCERT_INVITATION_KEY) !== 'true';
   if (score >= 100) recordGameWin();
@@ -1564,6 +1662,7 @@ function rivalFor(gameKey, pts) {
 
 function reward(x, y, pts, text) {
   combo++;
+  runMaxCombo = Math.max(runMaxCombo, combo);
   const gained = pts + Math.min(combo, 10) * 5;
   score += gained;
   popups.push({ x, y, text: text + ' +' + gained, life: 1, color: '#ffd84a' });
@@ -2057,6 +2156,8 @@ function prepareQuizQuestion(raw) {
     fact: raw.fact || '',
     options: mixed.map((row) => row.label),
     answerIndex: mixed.findIndex((row) => row.correct),
+    // Datos del rosco ampliado (ausentes en los demás modos).
+    id: raw.id, tier: raw.tier, theme: raw.theme, kind: raw.kind, media: raw.media || null, explain: raw.explain || '', mode: raw.mode,
   };
 }
 
@@ -2151,6 +2252,12 @@ function beginSoloQuiz(gameKey, topic) {
     correctCount: 0, phase: 'question', qTime: 0, roscoResults: {},
     marathon,
   };
+  if (marathon) {
+    st.typing = roscoTyping;
+    st.timeLimit = marathon.params.time + (st.typing ? 8 : 0);
+    st.lives = null;
+  }
+  roscoReview = null;
   scene = 'play';
   setMusicTrack(GAME_MUSIC.sinfonico);
   music.volume = 0.08;
@@ -2163,20 +2270,125 @@ const ROSCO_MARATHON_RECORD_KEY = 'oefv-rosco-maraton-record';
 const ROSCO_TRANSITION_TIME = 3.4;
 const roscoL = (es, en) => (getLang() === 'en' ? en : es);
 
+// ---------- Rosco ampliado: niveles, audiovisual, respuestas escritas, logros (solo modo solitario) ----------
+const ROSCO_LEVEL_KEY = 'oefv-rosco-nivel';
+const ROSCO_TYPING_KEY = 'oefv-rosco-escribir';
+// Clasificaciones online por nivel: requieren agregar las claves 'rosco-<nivel>' a las reglas de InstantDB
+// (ver INSTANTDB_SECURITY.md). Mientras sea false, cada nivel guarda su récord local y el ranking online
+// sigue recibiendo la clave 'rosco' de siempre (compatibilidad total con los récords anteriores).
+const ROSCO_LEVEL_BOARDS_ONLINE = false;
+let selectedRoscoLevel = ROSCO_LEVELS.includes(storageGet(ROSCO_LEVEL_KEY)) ? storageGet(ROSCO_LEVEL_KEY) : 'principiante';
+let roscoTyping = storageGet(ROSCO_TYPING_KEY) === 'true';
+let roscoReview = null; // { entries, page }
+let roscoProgress = loadProgress();
+const roscoMediaTimers = [];
+
+function roscoInstrument(key) { return INSTRUMENTS.find((inst) => inst.sample === key); }
+// Un recurso audiovisual solo se usa si ya está disponible localmente; si no, la pregunta se reemplaza.
+function isRoscoMediaReady(media) {
+  if (!media) return true;
+  if (media.type === 'image') { const img = roscoInstrument(media.key)?.img; return !!(img && img.complete && img.naturalWidth > 0); }
+  if (muted || !(window.AudioContext || window.webkitAudioContext)) return false;
+  if (media.type === 'sound') { const a = roscoInstrument(media.key)?.audio; return !!(a && !a.error && a.readyState >= 2); }
+  return true; // figuras y símbolos se dibujan; clics e intervalos se sintetizan
+}
+function stopRoscoMedia() { while (roscoMediaTimers.length) clearTimeout(roscoMediaTimers.pop()); }
+function playRoscoMedia(q) {
+  const media = q?.media;
+  if (!media || muted) return;
+  stopRoscoMedia();
+  if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return; } }
+  const later = (ms, fn) => roscoMediaTimers.push(setTimeout(fn, ms));
+  if (media.type === 'sound') { const inst = roscoInstrument(media.key); if (inst) playTone(inst, 2.2); }
+  else if (media.type === 'clicks') { for (let i = 0; i < media.count; i++) later(i * 430, () => playExampleClick(false)); }
+  else if (media.type === 'meter') { const n = media.beats * 3; for (let i = 0; i < n; i++) later(i * 380, () => playExampleClick(i % media.beats === 0)); }
+  else if (media.type === 'interval') {
+    const base = q.baseHz || 261.63;
+    playExampleFrequency(base, 0.85);
+    later(950, () => playExampleFrequency(base * Math.pow(2, media.semitones / 12), 0.85));
+  }
+}
+
+// Campo de texto para responder escribiendo (se muestra solo durante una pregunta del rosco).
+const roscoTypeBox = document.createElement('form');
+roscoTypeBox.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:4%;z-index:20;display:none;gap:8px;width:min(440px,90vw);';
+const roscoTypeInput = document.createElement('input');
+roscoTypeInput.autocomplete = 'off';
+roscoTypeInput.autocapitalize = 'off';
+roscoTypeInput.spellcheck = false;
+roscoTypeInput.maxLength = 40;
+roscoTypeInput.style.cssText = 'flex:1;min-width:0;padding:12px 14px;border-radius:14px;border:2px solid #4df0ff;background:#1b1430;color:#fff;font:800 18px Nunito, sans-serif;';
+const roscoTypeSend = document.createElement('button');
+roscoTypeSend.type = 'submit';
+roscoTypeSend.style.cssText = 'padding:12px 16px;border-radius:14px;border:0;background:#ff3d7f;color:#fff;font:900 16px Nunito, sans-serif;';
+roscoTypeBox.append(roscoTypeInput, roscoTypeSend);
+document.body.appendChild(roscoTypeBox);
+roscoTypeBox.addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (!st?.quiz || st.phase !== 'question' || !st.typing) return;
+  const q = st.question;
+  const value = roscoTypeInput.value;
+  if (!value.trim()) return;
+  const ok = typedMatches(value, q.options[q.answerIndex], q.options.filter((_, i) => i !== q.answerIndex));
+  st.typedAnswer = value.trim();
+  answerSoloQuiz(ok ? q.answerIndex : -2);
+});
+function syncRoscoTypeBox() {
+  const show = scene === 'play' && !duel && st?.quiz && st.typing && st.phase === 'question' && !roscoReview;
+  const want = show ? 'flex' : 'none';
+  if (roscoTypeBox.style.display !== want) {
+    roscoTypeBox.style.display = want;
+    if (show) {
+      roscoTypeInput.value = '';
+      roscoTypeInput.placeholder = roscoL('Escribí tu respuesta', 'Type your answer');
+      roscoTypeSend.textContent = roscoL('Responder', 'Answer');
+      setTimeout(() => roscoTypeInput.focus(), 30);
+    } else roscoTypeInput.blur();
+  }
+}
+
+function roscoAchievementToasts(list) {
+  (list || []).forEach((a, i) => {
+    if (!a) return;
+    st.newAchievements ||= [];
+    st.newAchievements.push(a);
+    popups.push({ x: W / 2, y: H * (0.3 + i * 0.05), text: `🏅 ${a.icon} ${a[getLang() === 'en' ? 'en' : 'es']}`, life: 2.2, color: '#7ef0a0' });
+  });
+}
+
 function startRoscoMarathon() {
-  const m = { lang: getLang() === 'en' ? 'en' : 'es', rosco: 1, completed: 0, roscoCorrect: 0, used: new Set(), questions: [], exhausted: false, record: null };
+  const levelKey = selectedRoscoLevel;
+  const m = {
+    lang: getLang() === 'en' ? 'en' : 'es', level: levelKey, rosco: 1, completed: 0, roscoCorrect: 0,
+    session: { usedIds: new Set(), usedAnswers: new Set() }, questions: [], exhausted: false, record: null,
+    maxStage: stageIndex(levelKey, 1), errors: [], allErrors: [],
+  };
   m.letters = [...ROSCO_LETTERS];
-  m.questions = buildMarathonRosco(m.lang, ROSCO_QUESTIONS, ROSCO_QUESTIONS_EN, m.letters, m.used, 1) || [];
+  m.params = stageParams(levelKey, 1);
+  // Las muestras de sonido se piden ahora para que estén listas en los próximos roscos.
+  INSTRUMENTS.forEach((inst) => { try { if (inst.audio && inst.audio.readyState < 2) inst.audio.load(); } catch (e) { /* opcional */ } });
+  m.questions = buildRosco({ lang: m.lang, esBase: ROSCO_QUESTIONS, enBase: ROSCO_QUESTIONS_EN, letters: m.letters, session: m.session, levelKey, roscoNumber: 1, isMediaReady: isRoscoMediaReady });
   return m;
 }
 
-// Se llama al terminar las letras de un rosco: si todas fueron correctas, pasa al siguiente.
+// Al terminar las letras de un rosco: bonificación, logros y, si los errores no superan el límite del nivel, sigue.
 function finishMarathonRosco() {
   const m = st.marathon;
-  if (m.roscoCorrect < st.total) { endGame(); return; }
-  m.completed++;
-  const next = buildMarathonRosco(m.lang, ROSCO_QUESTIONS, ROSCO_QUESTIONS_EN, m.letters, m.used, m.rosco + 1);
-  if (!next) { m.exhausted = true; endGame(); return; }
+  const total = st.total;
+  const correct = m.roscoCorrect;
+  const errors = total - correct;
+  const passed = errors <= m.params.maxErrors;
+  const bonus = Math.round((correct / Math.max(1, total)) * 400 * m.params.mult) + (correct === total ? Math.round(600 * m.params.mult) : 0);
+  score += bonus;
+  popups.push({ x: W / 2, y: H * 0.4, text: roscoL(`Bonificación del rosco +${bonus}`, `Wheel bonus +${bonus}`), life: 1.6, color: '#ffe14d' });
+  if (passed) m.completed++;
+  roscoAchievementToasts(recordRosco(roscoProgress, { total, correct, passed, levelKey: m.level, roscoNumber: m.rosco, passedInGame: m.completed }));
+  m.lastErrors = m.errors;
+  m.errors = [];
+  if (!passed) { m.failed = true; endGame(); return; }
+  const nextNumber = m.rosco + 1;
+  const next = buildRosco({ lang: m.lang, esBase: ROSCO_QUESTIONS, enBase: ROSCO_QUESTIONS_EN, letters: m.letters, session: m.session, levelKey: m.level, roscoNumber: nextNumber, isMediaReady: isRoscoMediaReady });
+  if (!next.length) { m.exhausted = true; endGame(); return; }
   m.pending = next;
   st.phase = 'rosco-complete';
   st.transitionTime = 0;
@@ -2187,6 +2399,9 @@ function beginNextMarathonRosco() {
   const m = st.marathon;
   m.rosco++;
   m.roscoCorrect = 0;
+  m.params = stageParams(m.level, m.rosco);
+  m.maxStage = Math.max(m.maxStage, stageIndex(m.level, m.rosco));
+  st.timeLimit = m.params.time + (st.typing ? 8 : 0);
   m.questions = m.pending;
   m.pending = null;
   st.order = m.questions.map((_, i) => i);
@@ -2200,21 +2415,19 @@ function saveMarathonRecord() {
   const m = st?.marathon;
   if (!m) return;
   const prev = readStoredJSON(ROSCO_MARATHON_RECORD_KEY, { score: 0, roscos: 0, correct: 0 }, (v) => v && typeof v === 'object');
-  m.record = {
-    score: Math.max(prev.score || 0, score),
-    roscos: Math.max(prev.roscos || 0, m.completed),
-    correct: Math.max(prev.correct || 0, st.correctCount),
-    newScore: score > (prev.score || 0),
-  };
-  storageSet(ROSCO_MARATHON_RECORD_KEY, JSON.stringify({ score: m.record.score, roscos: m.record.roscos, correct: m.record.correct }));
+  storageSet(ROSCO_MARATHON_RECORD_KEY, JSON.stringify({
+    score: Math.max(prev.score || 0, score), roscos: Math.max(prev.roscos || 0, m.completed), correct: Math.max(prev.correct || 0, st.correctCount),
+  }));
+  // Récord propio de cada nivel (y, en el desafío infinito, roscos completados y nivel máximo alcanzado).
+  m.record = saveLevelRecord(m.level, { score, roscos: m.completed, stage: m.maxStage });
 }
 
 // Informe en consola del banco del maratón (cantidad por nivel y máximo de roscos completos posibles).
 try {
   ['es', 'en'].forEach((lang) => {
     const letters = [...new Set((lang === 'en' ? ROSCO_QUESTIONS_EN : ROSCO_QUESTIONS).map((item) => item.letter))];
-    const s = marathonStats(lang, ROSCO_QUESTIONS, ROSCO_QUESTIONS_EN, letters);
-    console.info(`[rosco-maratón] ${lang}: ${s.total} preguntas · por nivel ${s.byTier.join('/')} · hasta ${s.maxRoscos} roscos completos`);
+    const s = bankStats(lang, ROSCO_QUESTIONS, ROSCO_QUESTIONS_EN, letters);
+    console.info(`[rosco] ${lang}: ${s.total} preguntas (${s.text} escritas + ${s.media} audiovisuales) · por nivel ${s.byTier.join('/')}${s.missing.length ? ` · letras sin banco: ${s.missing.join(',')}` : ''}`);
   });
 } catch (e) { /* solo informativo */ }
 
@@ -2227,8 +2440,19 @@ function loadQuizQuestion() {
     endGame();
     return;
   }
-  const raw = st.marathon ? st.marathon.questions[st.order[st.round]] : quizBankFor(game.key, st.topic)[st.order[st.round]];
+  let raw = st.marathon ? st.marathon.questions[st.order[st.round]] : quizBankFor(game.key, st.topic)[st.order[st.round]];
+  // Si un recurso audiovisual dejó de estar disponible (p. ej. se silenció el juego), se reemplaza por otra pregunta válida.
+  if (st.marathon && raw?.media && !isRoscoMediaReady(raw.media)) {
+    const m = st.marathon;
+    const alt = buildRosco({ lang: m.lang, esBase: ROSCO_QUESTIONS, enBase: ROSCO_QUESTIONS_EN, letters: [raw.letter], session: m.session, levelKey: m.level, roscoNumber: m.rosco, isMediaReady: (media) => !media })[0];
+    if (alt) { m.questions[st.order[st.round]] = alt; raw = alt; }
+  }
   st.question = prepareQuizQuestion(raw);
+  if (st.marathon && raw?.id) markSeen(raw.id);
+  if (st.question.media?.type === 'interval') st.question.baseHz = [261.63, 293.66, 329.63, 349.23, 392][Math.floor(Math.random() * 5)];
+  st.mediaPlayed = false;
+  st.typedAnswer = '';
+  stopRoscoMedia();
   st.phase = game.key === 'rosco' ? 'spin' : 'question';
   st.roscoSpin = game.key === 'rosco' ? makeRoscoSpin(st.question.letter) : null;
   st.responseCorrect = null;
@@ -2244,6 +2468,36 @@ function answerSoloQuiz(index, timedOut = false) {
   if (game.key === 'rosco' && st.question.letter) {
     st.roscoResults ||= {};
     st.roscoResults[st.question.letter] = st.responseCorrect;
+  }
+  stopRoscoMedia();
+  if (st.marathon) {
+    // Puntaje equilibrado: nivel × (base + rapidez), con extra por responder escribiendo.
+    const m = st.marathon;
+    const q = st.question;
+    const correctLabel = q.options[q.answerIndex];
+    if (st.responseCorrect) {
+      st.correctCount++;
+      m.roscoCorrect++;
+      const speed = Math.max(0, 1 - st.qTime / Math.max(1, st.timeLimit));
+      const pts = Math.round((100 + 60 * speed) * m.params.mult * (st.typing ? 1.5 : 1));
+      reward(W / 2, H * 0.48, pts, roscoL('¡Respuesta correcta!', 'Correct!'));
+      playCorrectJingle();
+    } else {
+      miss(W / 2, H * 0.48, timedOut ? roscoL('¡Se acabó el tiempo!', 'Time is up!') : roscoL('¡Probá la próxima!', 'Next one!'));
+      const given = timedOut ? '—' : st.typing ? (st.typedAnswer || '—') : (q.options[index] || '—');
+      const entry = { letter: q.letter, prompt: q.prompt, answer: correctLabel, given, explain: q.explain || q.fact || '' };
+      m.errors.push(entry);
+      m.allErrors.push(entry);
+    }
+    // Explicación breve visible durante la devolución (correcta o incorrecta).
+    const why = q.explain || q.fact || '';
+    q.fact = st.responseCorrect
+      ? (why || roscoL('¡Muy bien!', 'Well done!'))
+      : roscoL(`Correcta: ${correctLabel}${why ? ` · ${why}` : ''}`, `Answer: ${correctLabel}${why ? ` · ${why}` : ''}`);
+    roscoAchievementToasts(recordAnswer(roscoProgress, q, st.responseCorrect));
+    st.phase = 'feedback';
+    st.feedbackTime = 0;
+    return;
   }
   if (st.responseCorrect) {
     st.correctCount++;
@@ -2453,12 +2707,16 @@ function submitDuelAnswer(index, timedOut = false) {
 
 function updateQuiz(dt) {
   if (st.quiz) {
+    if (st.marathon && roscoReview) return; // la revisión de errores pausa el rosco
     if (st.phase === 'question') {
+      if (st.marathon && st.question?.media && !st.mediaPlayed) { st.mediaPlayed = true; playRoscoMedia(st.question); }
       st.qTime += dt;
       if (st.qTime > st.timeLimit) answerSoloQuiz(-1, true);
     } else if (st.phase === 'feedback') {
       st.feedbackTime += dt;
-      if (st.feedbackTime > 4.8) {
+      // Rosco: devolución breve si acertaste; más tiempo para leer la explicación si fallaste.
+      const feedbackLimit = st.marathon ? (st.responseCorrect ? 2.4 : 5.2) : 4.8;
+      if (st.feedbackTime > feedbackLimit) {
         if (st.lives !== null && st.lives <= 0) {
           endGame();
           return;
@@ -4216,30 +4474,87 @@ function drawMenuGameCard(gameIndex, x, y, w, h) {
   addClippedMenuHit(x, y, w, h, item.action);
 }
 
+// Íconos vectoriales de línea (mismo grosor y estilo): nítidos en cualquier resolución.
+function drawPencilIcon(cx, cy, s, color) {
+  ctx.save();
+  ctx.translate(cx, cy); ctx.rotate(-Math.PI / 4);
+  ctx.fillStyle = color;
+  const w = s * 0.24, l = s * 0.7;
+  ctx.fillRect(-l / 2, -w / 2, l * 0.78, w);
+  ctx.beginPath(); ctx.moveTo(l * 0.32, -w / 2); ctx.lineTo(l / 2, 0); ctx.lineTo(l * 0.32, w / 2); ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+function drawNavIcon(kind, cx, cy, s, color) {
+  ctx.save();
+  ctx.translate(Math.round(cx), Math.round(cy));
+  ctx.strokeStyle = color; ctx.fillStyle = color;
+  ctx.lineWidth = Math.max(1.8, s * 0.11); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  const h = s / 2;
+  ctx.beginPath();
+  if (kind === 'home') {
+    ctx.moveTo(-h, -h * 0.05); ctx.lineTo(0, -h * 0.9); ctx.lineTo(h, -h * 0.05);
+    ctx.moveTo(-h * 0.72, -h * 0.3); ctx.lineTo(-h * 0.72, h * 0.85); ctx.lineTo(h * 0.72, h * 0.85); ctx.lineTo(h * 0.72, -h * 0.3);
+    ctx.moveTo(-h * 0.22, h * 0.85); ctx.lineTo(-h * 0.22, h * 0.25); ctx.lineTo(h * 0.22, h * 0.25); ctx.lineTo(h * 0.22, h * 0.85);
+    ctx.stroke();
+  } else if (kind === 'games') {
+    ctx.roundRect(-h, -h * 0.5, s, h * 1.15, h * 0.45); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-h * 0.62, h * 0.08); ctx.lineTo(-h * 0.18, h * 0.08);
+    ctx.moveTo(-h * 0.4, -h * 0.14); ctx.lineTo(-h * 0.4, h * 0.3);
+    ctx.stroke();
+    ctx.beginPath(); ctx.arc(h * 0.38, -h * 0.05, s * 0.07, 0, Math.PI * 2); ctx.arc(h * 0.62, h * 0.22, s * 0.07, 0, Math.PI * 2); ctx.fill();
+  } else if (kind === 'profile') {
+    ctx.arc(0, -h * 0.38, h * 0.42, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, h * 0.95, h * 0.82, Math.PI * 1.12, Math.PI * 1.88); ctx.stroke();
+  } else if (kind === 'ranking') {
+    ctx.moveTo(-h, h * 0.85); ctx.lineTo(h, h * 0.85); ctx.stroke();
+    [[-h * 0.62, 0.35], [0, 1], [h * 0.62, 0.62]].forEach(([bx, k]) => {
+      const top = h * 0.85 - (h * 1.6) * k;
+      ctx.beginPath(); ctx.roundRect(bx - h * 0.2, top, h * 0.4, h * 0.85 - top - ctx.lineWidth, 2); ctx.stroke();
+    });
+  } else if (kind === 'awards') {
+    ctx.moveTo(-h * 0.55, -h * 0.85); ctx.lineTo(h * 0.55, -h * 0.85); ctx.lineTo(h * 0.45, -h * 0.05);
+    ctx.quadraticCurveTo(0, h * 0.45, -h * 0.45, -h * 0.05); ctx.closePath(); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-h * 0.55, -h * 0.65); ctx.quadraticCurveTo(-h * 1.05, -h * 0.55, -h * 0.5, -h * 0.1);
+    ctx.moveTo(h * 0.55, -h * 0.65); ctx.quadraticCurveTo(h * 1.05, -h * 0.55, h * 0.5, -h * 0.1);
+    ctx.moveTo(0, h * 0.22); ctx.lineTo(0, h * 0.62);
+    ctx.moveTo(-h * 0.45, h * 0.85); ctx.lineTo(h * 0.45, h * 0.85); ctx.lineTo(h * 0.3, h * 0.62); ctx.lineTo(-h * 0.3, h * 0.62); ctx.closePath();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function drawMenuNavigation(navY, navH, activeItem = 0) {
-  const x = W * 0.035;
-  const w = W * 0.93;
-  drawNeonPanel(x, navY, w, navH, '#8B20F5', 'rgba(17,18,57,0.98)', 'rgba(8,15,45,0.98)');
+  const x = W * 0.03;
+  const w = W * 0.94;
+  // Barra sólida y sobria: sombra simple sin desenfoque (liviana en celulares de gama baja).
+  ctx.fillStyle = 'rgba(0,0,0,0.4)';
+  ctx.beginPath(); ctx.roundRect(x, navY + 3 * U, w, navH, 18 * U); ctx.fill();
+  ctx.fillStyle = 'rgba(13,14,40,0.97)';
+  ctx.beginPath(); ctx.roundRect(x, navY, w, navH, 18 * U); ctx.fill();
+  ctx.strokeStyle = 'rgba(139,32,245,0.55)'; ctx.lineWidth = 1.2 * U; ctx.stroke();
   const labels = [
-    { icon: '⌂', label: 'Inicio', fn: () => { currentNavItem = 0; menuScroll = 0; scene = 'menu'; } },
-    { icon: '🎮', label: 'Juegos', fn: () => { currentNavItem = 1; menuScroll = 0; scene = 'menu'; } },
-    { icon: '👤', label: 'Perfil', fn: openProfile },
-    { icon: '▮▮▮', label: 'Ranking', fn: () => { currentNavItem = 3; scene = 'ranking'; } },
-    { icon: '🏆', label: 'Premios', fn: () => { currentNavItem = 4; scene = 'premios'; } },
+    { icon: 'home', label: 'Inicio', fn: () => { currentNavItem = 0; menuScroll = 0; scene = 'menu'; } },
+    { icon: 'games', label: 'Juegos', fn: () => { currentNavItem = 1; menuScroll = menuGamesAnchor; scene = 'menu'; } },
+    { icon: 'profile', label: 'Perfil', fn: openProfile },
+    { icon: 'ranking', label: 'Ranking', fn: () => { currentNavItem = 3; scene = 'ranking'; } },
+    { icon: 'awards', label: 'Premios', fn: () => { currentNavItem = 4; scene = 'premios'; } },
   ];
   const itemW = w / labels.length;
   labels.forEach((item, i) => {
     const ix = x + i * itemW;
-    if (i === activeItem) {
-      ctx.save();
-      ctx.shadowColor = '#FF28CC'; ctx.shadowBlur = 8 * U;
-      ctx.fillStyle = 'rgba(139,32,245,0.58)';
-      ctx.beginPath(); ctx.roundRect(ix + 3 * U, navY + 4 * U, itemW - 6 * U, navH - 8 * U, 12 * U); ctx.fill();
-      ctx.restore();
+    const active = i === activeItem;
+    if (active) {
+      ctx.fillStyle = 'rgba(255,40,204,0.18)';
+      ctx.beginPath(); ctx.roundRect(ix + 4 * U, navY + 5 * U, itemW - 8 * U, navH - 10 * U, 12 * U); ctx.fill();
+      ctx.fillStyle = '#FF28CC';
+      ctx.beginPath(); ctx.roundRect(ix + itemW * 0.3, navY + 1.5 * U, itemW * 0.4, 3.5 * U, 2 * U); ctx.fill();
     }
     buttons.push({ x: ix, y: navY, w: itemW, h: navH, fn: item.fn });
-    text(item.icon, ix + itemW / 2, navY + navH * 0.51, 18.5, i === activeItem ? '#fff' : '#dce6ff');
-    text(item.label, ix + itemW / 2, navY + navH * 0.84, 11.2, i === activeItem ? '#fff' : '#dce6ff');
+    const iconColor = active ? '#FFD52B' : '#c3cae8';
+    drawNavIcon(item.icon, ix + itemW / 2, navY + navH * 0.38, Math.min(navH * 0.36, 22 * U), iconColor);
+    crispText(item.label, ix + itemW / 2, navY + navH * 0.8, menuFitSize(item.label, itemW * 0.92, 10.5, 10), iconColor, 'center', 800);
   });
 }
 
@@ -4307,7 +4622,400 @@ function drawEscapeMenuButton(y = H * 0.52 + 3 * U, h = Math.max(54 * U, H * 0.0
   buttons.push({ x, y, w, h, fn: openSalieriEscapeFromMenu });
 }
 
+// ======================= Pantalla de inicio (v1.9) =======================
+// Estética unificada: tarjetas con degradé suave, borde fino y sombra sin desenfoque (sin halos de neón).
+function homeAlpha(hex, a) {
+  const n = parseInt(String(hex).slice(1, 7), 16) || 0;
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+function homePressed(x, y, w, h) {
+  if (!pointer.down || (menuPointerDown && menuPointerDown.moved)) return false;
+  if (pointer.y < menuScrollTop || pointer.y >= menuNavTop) return false;
+  const py = pointer.y + menuScroll;
+  return pointer.x >= x && pointer.x <= x + w && py >= y && py <= y + h;
+}
+// Dibuja una tarjeta (coordenadas de la página) y su contenido; se achica levemente al presionarla.
+function homeCard(x, y, w, h, color, fn, draw, strong = 0.5) {
+  const pressed = !!fn && homePressed(x, y, w, h);
+  ctx.save();
+  if (pressed) { ctx.translate(x + w / 2, y + h / 2); ctx.scale(0.97, 0.97); ctx.translate(-x - w / 2, -y - h / 2); }
+  const r = 16 * U;
+  ctx.fillStyle = 'rgba(0,0,0,0.38)';
+  ctx.beginPath(); ctx.roundRect(x, y + 4 * U, w, h, r); ctx.fill();
+  ctx.fillStyle = 'rgba(15,16,44,0.97)';
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill();
+  const g = ctx.createLinearGradient(x, y, x + w * 0.4, y + h);
+  g.addColorStop(0, homeAlpha(color, strong)); g.addColorStop(1, homeAlpha(color, 0.06));
+  ctx.fillStyle = g; ctx.fill();
+  ctx.strokeStyle = homeAlpha(color, 0.75); ctx.lineWidth = 1.4 * U; ctx.stroke();
+  ctx.save();
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.clip();
+  if (draw) draw();
+  if (pressed) { ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fillRect(x, y, w, h); }
+  ctx.restore();
+  ctx.restore();
+  if (fn) buttons.push({ x, y, w, h, fn });
+}
+// Texto limpio (un solo relleno, sin contorno) para fondos claros como los amarillos.
+function crispText(str, x, y, size, color, align = 'center', weight = 900) {
+  ctx.save();
+  ctx.font = `${weight} ${size * U}px ${FONT}`;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = 'transparent';
+  ctx.fillStyle = color;
+  ctx.fillText(t(String(str)), Math.round(x), Math.round(y));
+  ctx.restore();
+}
+// Etiqueta tipo píldora: un único dibujo del texto, centrado y sin contorno.
+function homePill(label, cx, cy, h, bg, fg, size, minW = 0) {
+  ctx.font = `900 ${size * U}px ${FONT}`;
+  const w = Math.max(minW, ctx.measureText(t(label)).width + h);
+  ctx.fillStyle = bg;
+  ctx.beginPath(); ctx.roundRect(Math.round(cx - w / 2), Math.round(cy - h / 2), Math.round(w), Math.round(h), h / 2); ctx.fill();
+  crispText(label, cx, cy + 0.5 * U, size, fg);
+  return w;
+}
+function homeSection(label, y, color) {
+  text(label, W * 0.05, y, menuFitSize(label, W * 0.9, 14, 13), color, 'left');
+  ctx.fillStyle = homeAlpha(color, 0.35);
+  ctx.fillRect(W * 0.05, y + 6 * U, W * 0.9, 1 * U);
+}
+const homeEventImages = {};
+function homeEventImage(src) {
+  if (!src) return null;
+  if (!homeEventImages[src]) { const img = new Image(); img.src = src; homeEventImages[src] = img; }
+  const img = homeEventImages[src];
+  return img.complete && img.naturalWidth ? img : null;
+}
+
+// 1. Cabecera: logo institucional sin cambios, título completo y personajes originales.
+function drawHomeHeader(top) {
+  const logoX = W * 0.035;
+  const logoW = W * 0.22;
+  const logoH = logoW * 771 / 1536;
+  drawSchoolLogoKeyed(logoX, top + 2 * U, logoW, logoH);
+  const s = Math.max(40, 34 * U);
+  const sx = W - s - W * 0.035;
+  homeCard(sx, top + 2 * U, s, s, '#00DFFF', toggleMute, () => text(muted ? '🔇' : '🔊', sx + s / 2, top + 2 * U + s * 0.67, 15), 0.3);
+  const left = logoX + logoW + 6 * U;
+  const maxW = sx - left - 6 * U;
+  const cx = left + maxW / 2;
+  const titleY = top + Math.max(logoH * 0.5, 24 * U);
+  animatedTitle(HL('ORQUESTA ESCUELA', 'ORCHESTRA SCHOOL'), cx, titleY, 21, '#FFD52B', maxW);
+  const ribbonY = titleY + 15 * U;
+  homePill(HL('EL JUEGO', 'THE GAME'), cx, ribbonY, 20 * U, '#FFD52B', '#1a0f3d', 12, 96 * U);
+  return Math.max(top + logoH + 6 * U, ribbonY + 12 * U);
+}
+function drawHomeMascots(top) {
+  const h = Math.max(78, Math.min(H * 0.125, W * 0.25));
+  const floorY = top + h + 4 * U;
+  // Escenario: tarima suave bajo los personajes.
+  ctx.fillStyle = 'rgba(0,0,0,0.28)';
+  ctx.beginPath(); ctx.ellipse(W / 2, floorY - 2 * U, W * 0.47, 9 * U, 0, 0, Math.PI * 2); ctx.fill();
+  const centers = [0.11, 0.266, 0.422, 0.578, 0.734, 0.89];
+  MENU_MASCOTS.forEach((mascot, i) => {
+    // Respiración y pequeño balanceo independientes para cada músico.
+    const bob = Math.sin(time * 2.1 + i * 0.9) * 2.2 * U;
+    drawFit(mascot, W * centers[i], floorY, h * (i === 0 ? 1.04 : 0.98), bob);
+  });
+  for (let i = 0; i < 4; i++) {
+    const p = (time * 0.18 + i * 0.25) % 1;
+    ctx.globalAlpha = Math.sin(p * Math.PI) * 0.7;
+    text(i % 2 ? '♪' : '♫', W * (0.2 + i * 0.2) + Math.sin(time + i) * 5 * U, floorY - h * (0.55 + p * 0.45), 12, i % 2 ? '#FFD52B' : '#00DFFF');
+  }
+  ctx.globalAlpha = 1;
+  return floorY + 4 * U;
+}
+
+// 2. Perfil: nivel 1–100 (+ prestigio), título musical, experiencia, puntos y racha.
+function drawHomeProfile(x, y, w, h) {
+  const lang = getLang() === 'en' ? 'en' : 'es';
+  const info = levelInfo(totalPoints + getBonusXp());
+  const streak = getStreak();
+  homeCard(x, y, w, h, '#8B20F5', openProfile, () => {
+    const a = Math.min(h * 0.62, W * 0.17);
+    const ax = x + 12 * U + a / 2;
+    const ay = y + h * 0.42;
+    ctx.strokeStyle = '#00DFFF'; ctx.lineWidth = 2 * U;
+    ctx.beginPath(); ctx.arc(ax, ay, a * 0.56, 0, Math.PI * 2); ctx.stroke();
+    avatarBadge(profile.avatar, ax, ay, a);
+    // Lápiz de edición: lleva directo a la personalización del animal.
+    const ex = ax + a * 0.4, ey = ay - a * 0.4, er = Math.max(11, 10 * U);
+    ctx.fillStyle = '#FFD52B';
+    ctx.beginPath(); ctx.arc(ex, ey, er, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#1a0f3d'; ctx.lineWidth = 1.2 * U; ctx.stroke();
+    drawPencilIcon(ex, ey, er * 1.1, '#1a0f3d');
+    buttons.push({ x: ex - 22, y: ey - 22, w: 44, h: 44, fn: openProfile });
+    homePill(`${HL('NV', 'LV')} ${info.level}${info.prestige ? ` ★${info.prestige}` : ''}`, ax, y + h * 0.86, 17 * U, '#FFD52B', '#1a0f3d', 10);
+    const tx = ax + a * 0.5 + 12 * U;
+    const right = x + w - 12 * U;
+    const ptsLabel = `${totalPoints.toLocaleString('es-AR')} pts`;
+    ctx.font = `800 ${11.5 * U}px ${FONT}`;
+    const ptsW = ctx.measureText(ptsLabel).width;
+    ctx.save(); ctx.beginPath(); ctx.rect(tx, y, Math.max(20, right - ptsW - 8 * U - tx), h); ctx.clip();
+    text(playerName, tx, y + h * 0.24, 15.5, '#fff', 'left');
+    ctx.restore();
+    text(ptsLabel, right, y + h * 0.24, 11.5, '#FFD52B', 'right');
+    const title = titleFor(info.level, lang);
+    text(title, tx, y + h * 0.43, menuFitSize(title, right - tx, 11.5, 10), '#00DFFF', 'left');
+    const barY = y + h * 0.5;
+    const barW = right - tx;
+    ctx.fillStyle = 'rgba(255,255,255,0.14)';
+    ctx.beginPath(); ctx.roundRect(tx, barY, barW, 8 * U, 4 * U); ctx.fill();
+    const xg = ctx.createLinearGradient(tx, 0, tx + barW, 0);
+    xg.addColorStop(0, '#00DFFF'); xg.addColorStop(1, '#FF28CC');
+    ctx.fillStyle = xg;
+    ctx.beginPath(); ctx.roundRect(tx, barY, Math.max(6 * U, barW * info.progress), 8 * U, 4 * U); ctx.fill();
+    const remaining = info.remaining.toLocaleString('es-AR');
+    const xpLabel = info.level >= 100
+      ? HL(`Faltan ${remaining} XP para prestigio ★${info.prestige + 1}`, `${remaining} XP to prestige ★${info.prestige + 1}`)
+      : HL(`Faltan ${remaining} XP para el nivel ${info.level + 1}`, `${remaining} XP to level ${info.level + 1}`);
+    text(xpLabel, tx, y + h * 0.71, menuFitSize(xpLabel, barW, 9.8, 10), '#fff', 'left');
+    const nt = nextTitle(info.level, lang);
+    const nm = nextStreakMilestone(streak.current);
+    const streakLabel = `🔥 ${streak.current} ${HL(streak.current === 1 ? 'día' : 'días', streak.current === 1 ? 'day' : 'days')} · ${HL('récord', 'best')} ${streak.best}${nm ? ` · ${HL('meta', 'goal')} ${nm.days}` : ''}`;
+    text(streakLabel, tx, y + h * 0.9, menuFitSize(streakLabel, barW, 9.4, 10), '#FFB8F0', 'left');
+    if (nt && h > 110) text(HL(`Próximo título: ${nt.name} (nv ${nt.level})`, `Next title: ${nt.name} (lv ${nt.level})`), right, y + h * 0.43, 8.5, '#c9c5e8', 'right');
+  }, 0.42);
+}
+
+// 3. Escape de Salieri: tarjeta destacada con el zorro director y Salieri.
+function drawHomeEscape(x, y, w, h) {
+  homeCard(x, y, w, h, '#FF28CC', openSalieriEscapeFromMenu, () => {
+    const glow = ctx.createRadialGradient(x + w / 2, y + h * 0.6, 0, x + w / 2, y + h * 0.6, w * 0.5);
+    glow.addColorStop(0, 'rgba(255,213,43,0.16)'); glow.addColorStop(1, 'rgba(255,213,43,0)');
+    ctx.fillStyle = glow; ctx.fillRect(x, y, w, h);
+    const run = Math.sin(time * 7) * 2.5 * U;
+    drawIntroSprite(ESCAPE_RUNNER_FOX, x + w * 0.17, y + h * 0.58 - Math.abs(run), w * 0.33, h * 0.78);
+    drawIntroSprite(ESCAPE_SALIERI_CHALLENGER, x + w * 0.85, y + h * 0.56 + Math.sin(time * 2.4) * 2 * U, w * 0.27, h * 0.86);
+    homePill(HL('★ DESTACADO', '★ FEATURED'), x + w / 2, y + h * 0.14, 18 * U, '#FFD52B', '#1a0f3d', 9.5);
+    const tw = w * 0.46;
+    const ttl = HL('¡ESCAPE DE SALIERI!', 'SALIERI ESCAPE!');
+    text(ttl, x + w / 2, y + h * 0.38, menuFitSize(ttl, tw, 17, 13), '#fff');
+    const sub = HL('Corré, saltá y esquivá sus travesuras', 'Run, jump and dodge his tricks');
+    wrappedText(sub, x + w / 2, y + h * 0.53, tw, 13, 10, '#FFD52B');
+    const rec = Number(best['escape-salieri'] || 0);
+    if (rec) text(`★ ${HL('Récord', 'Best')} ${rec.toLocaleString('es-AR')}`, x + w / 2, y + h * 0.73, 9.5, '#e9ddff');
+    homePill(HL('JUGAR ▶', 'PLAY ▶'), x + w / 2, y + h * 0.87, 22 * U, '#22c97a', '#fff', 11.5, 96 * U);
+  }, 0.55);
+}
+
+// 4. Elegí tu aventura: cuatro minijuegos con personaje, color propio y récord.
+const HOME_GAME_CARDS = [
+  { key: 'dirigir', es: 'DIRIGIR', en: 'CONDUCT', dEs: 'Aprendé a dirigir paso a paso', dEn: 'Learn to conduct step by step', color: '#1269F3', mascot: 0, action: () => openConductingSchool() },
+  { key: 'ritmo', es: 'SEGUIR EL RITMO', en: 'FOLLOW THE RHYTHM', dEs: 'Sentí la música y seguí el compás', dEn: 'Feel the music and keep the beat', color: '#FF28CC', mascot: 1, action: () => openDifficultySelect(1) },
+  { key: 'sinfonico', es: 'DESAFÍO SINFÓNICO', en: 'SYMPHONIC CHALLENGE', dEs: 'Poné a prueba tu oído musical', dEn: 'Put your musical ear to the test', color: '#1BD9AE', mascot: 2, action: () => openQuizSetup('sinfonico') },
+  { key: 'rosco', es: 'ROSCO MUSICAL', en: 'MUSIC WHEEL', dEs: 'Respondé de la A a la Z', dEn: 'Answer from A to Z', color: '#FF9C24', mascot: 3, action: () => openQuizSetup('rosco') },
+];
+function drawHomeGameCard(item, x, y, w, h, i) {
+  homeCard(x, y, w, h, item.color, item.action, () => {
+    const name = HL(item.es, item.en);
+    text(name, x + w / 2, y + 20 * U, menuFitSize(name, w * 0.9, 13.5, 11), '#fff');
+    // El personaje conserva casi el mismo tamaño aunque la tarjeta sea más baja.
+    const mh = h * 0.72;
+    drawFit(MENU_MASCOTS[item.mascot], x + w * 0.24, y + h - 3 * U, mh, Math.sin(time * 2.6 + i) * 1.6 * U);
+    const dx = x + w * 0.69;
+    wrappedText(HL(item.dEs, item.dEn), dx, y + h * 0.42, w * 0.54, 12, 9.6, '#f1edff');
+    const rec = Number(best[item.key] || 0);
+    const chipW = w * 0.54;
+    const chipH = Math.max(18, 17 * U);
+    const cy = y + h - chipH - 8 * U;
+    ctx.fillStyle = 'rgba(6,10,34,0.8)';
+    ctx.beginPath(); ctx.roundRect(dx - chipW / 2, cy, chipW, chipH, chipH / 2); ctx.fill();
+    ctx.strokeStyle = homeAlpha(item.color, 0.8); ctx.lineWidth = 1 * U; ctx.stroke();
+    const recLabel = rec ? `★ ${rec.toLocaleString('es-AR')}` : HL('¡A estrenar!', 'New!');
+    text(recLabel, dx, cy + chipH * 0.7, menuFitSize(recLabel, chipW * 0.9, 9.5, 10), rec ? '#FFD52B' : '#cfd6ff');
+  }, 0.5);
+}
+
+// 5. Desafío del día (XP adicional, una vez por día; no suma al ranking).
+const DAILY_ACTIONS = {
+  'escape-salieri': () => openSalieriEscapeFromMenu(),
+  rosco: () => openQuizSetup('rosco'),
+  ritmo: () => openDifficultySelect(1),
+  dirigir: () => openMeterSelect(),
+  sinfonico: () => openQuizSetup('sinfonico'),
+};
+function drawHomeDaily(x, y, w, h) {
+  const ch = todayChallenge();
+  const lang = getLang() === 'en' ? 'en' : 'es';
+  homeCard(x, y, w, h, '#FFD52B', ch.done ? null : DAILY_ACTIONS[ch.game], () => {
+    text(ch.icon, x + w * 0.1, y + h * 0.6, 24);
+    text(HL('DESAFÍO DEL DÍA', 'DAILY CHALLENGE'), x + w * 0.2, y + h * 0.27, 13, '#FFD52B', 'left');
+    wrappedText(ch[lang], x + w * 0.45, y + h * 0.5, w * 0.5, 13, 10.2, '#fff');
+    const bx = x + w * 0.85;
+    if (ch.done) homePill(HL('✓ ¡Listo!', '✓ Done!'), bx, y + h * 0.5, 26 * U, '#22a86b', '#fff', 11);
+    else {
+      homePill(`+${ch.xp} XP`, bx, y + h * 0.33, 17 * U, 'rgba(10,10,34,0.7)', '#FFD52B', 9.5);
+      homePill(HL('JUGAR', 'PLAY'), bx, y + h * 0.66, 24 * U, '#FFD52B', '#1a0f3d', 11, w * 0.2);
+    }
+    text(HL('XP extra · no cambia el ranking', 'Bonus XP · ranking unaffected'), x + w * 0.45, y + h * 0.9, 8.5, '#c9c5e8');
+  }, 0.32);
+}
+
+// 6. Eventos especiales: solo los configurados y habilitados en events-config.js.
+function homeEventDate(s) { const m = /^\d{4}-(\d{2})-(\d{2})$/.exec(s || ''); return m ? `${m[2]}/${m[1]}` : ''; }
+function drawHomeEvents(x, y, w, events, cardH) {
+  const lang = getLang() === 'en' ? 'en' : 'es';
+  if (!events.length) {
+    homeCard(x, y, w, cardH, '#6d72a8', null, () => {
+      text('🎉', x + 26 * U, y + cardH * 0.64, 18);
+      wrappedText(HL('No hay eventos activos ahora. ¡Pronto habrá novedades musicales!', 'No active events right now. Musical news coming soon!'),
+        x + w * 0.55, y + cardH * 0.42, w * 0.74, 13, 10, '#dfe3ff');
+    }, 0.2);
+    return;
+  }
+  events.forEach((ev, i) => {
+    const ey = y + i * (cardH + 10 * U);
+    const color = /^#[0-9a-f]{6}$/i.test(ev.color || '') ? ev.color : '#00DFFF';
+    homeCard(x, ey, w, cardH, color, null, () => {
+      const img = homeEventImage(ev.image);
+      const pad = 10 * U;
+      let tx = x + pad;
+      if (img) {
+        const s = cardH - pad * 2;
+        const k = Math.max(s / img.naturalWidth, s / img.naturalHeight);
+        ctx.save(); ctx.beginPath(); ctx.roundRect(x + pad, ey + pad, s, s, 10 * U); ctx.clip();
+        ctx.drawImage(img, x + pad + (s - img.naturalWidth * k) / 2, ey + pad + (s - img.naturalHeight * k) / 2, img.naturalWidth * k, img.naturalHeight * k);
+        ctx.restore();
+        tx += s + pad;
+      }
+      const tw = x + w - pad - tx;
+      const name = ev.name?.[lang] || ev.name?.es || '';
+      text(name, tx, ey + cardH * 0.27, menuFitSize(name, tw, 12.5, 11), '#fff', 'left');
+      text(`${homeEventDate(ev.start)} – ${homeEventDate(ev.end)}`, tx, ey + cardH * 0.46, 9, color, 'left');
+      const desc = ev.description?.[lang] || ev.description?.es || '';
+      text(desc, tx, ey + cardH * 0.66, menuFitSize(desc, tw, 9.6, 9), '#e6e3ff', 'left');
+      const extras = [];
+      if (Array.isArray(ev.challenges) && ev.challenges.length) extras.push(HL(`${ev.challenges.length} desafíos`, `${ev.challenges.length} challenges`));
+      if (Array.isArray(ev.medals) && ev.medals.length) extras.push(ev.medals.map((m) => m.icon).join(' '));
+      if (extras.length) text(extras.join(' · '), tx, ey + cardH * 0.87, 9, '#FFD52B', 'left');
+    }, 0.4);
+  });
+}
+
+// 7. Invitación a la Orquesta Escuela real (objetivo institucional: siempre visible y destacada).
+function drawHomeInvite(x, y, w, h) {
+  homeCard(x, y, w, h, '#FFD52B', () => openOrchestraInfo('menu'), () => {
+    drawFit(MENU_MASCOTS[4], x + w * 0.1, y + h - 2 * U, h * 0.86, Math.sin(time * 2) * 1.5 * U);
+    drawFit(MENU_MASCOTS[5], x + w * 0.9, y + h - 2 * U, h * 0.86, Math.sin(time * 2 + 1.3) * 1.5 * U);
+    const l1 = HL('🎻 ¡SUMATE A LA ORQUESTA ESCUELA!', '🎻 JOIN THE ORCHESTRA SCHOOL!');
+    text(l1, x + w / 2, y + h * 0.36, menuFitSize(l1, w * 0.66, 14, 11), '#fff');
+    const l2 = HL('Florencio Varela · ¡De la pantalla al escenario!', 'Florencio Varela · From screen to stage!');
+    text(l2, x + w / 2, y + h * 0.58, menuFitSize(l2, w * 0.66, 10.5, 10), '#FFD52B');
+    homePill(HL('QUIERO SUMARME', 'I WANT TO JOIN'), x + w / 2, y + h * 0.8, 21 * U, '#FFD52B', '#1a0f3d', 10.5, 110 * U);
+  }, 0.45);
+}
+
+// 8 y 9. Herramientas y comunidad: tarjetas con ícono grande y etiqueta.
+function drawHomeTile(item, x, y, w, h) {
+  homeCard(x, y, w, h, item.color, item.fn, () => {
+    text(item.icon, x + 24 * U, y + h * 0.64, 19);
+    const label = item.label;
+    text(label, x + 44 * U, y + h * 0.61, menuFitSize(label, w - 52 * U, 13, 11), '#fff', 'left');
+  }, 0.38);
+}
+
 function drawMenu() {
+  drawMenuBackdrop(true);
+  const navH = Math.max(56 * U, 50);
+  const navY = H - navH - 8 * U;
+  // Franja superior fija para el indicador online/offline: el contenido nunca pasa por debajo.
+  const strip = 20;
+  menuScrollTop = strip;
+  menuNavTop = navY - 6 * U;
+  const left = W * 0.045;
+  const fullW = W * 0.91;
+  const gap = Math.max(8, W * 0.03);
+  const secGap = Math.max(12, 12 * U);
+  const titleH = Math.max(26, 24 * U);
+  const events = activeEvents();
+  maybeShowSponsorIntro();
+
+  const firstButton = buttons.length;
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, strip, W, menuNavTop - strip); ctx.clip();
+  ctx.translate(0, -menuScroll);
+  let y = strip + 4 * U;
+  y = drawHomeHeader(y);
+  y = drawHomeMascots(y);
+  // 2. Perfil
+  const profileH = Math.max(100, 92 * U);
+  drawHomeProfile(left, y, fullW, profileH);
+  y += profileH + secGap;
+  // 3. Escape de Salieri
+  const escapeH = Math.max(124, Math.min(H * 0.18, 150 * U));
+  drawHomeEscape(left, y, fullW, escapeH);
+  y += escapeH + secGap + titleH * 0.6;
+  // 4. Elegí tu aventura
+  menuGamesAnchor = Math.max(0, y - strip - titleH);
+  homeSection(HL('🎮 ELEGÍ TU AVENTURA', '🎮 CHOOSE YOUR ADVENTURE'), y, '#FF28CC');
+  y += titleH * 0.6;
+  const cardW = (fullW - gap) / 2;
+  // Tarjetas de minijuegos ~15 % más bajas que en v1.9.0.
+  const cardH = Math.max(100, Math.min(H * 0.145, 112 * U));
+  HOME_GAME_CARDS.forEach((item, i) => {
+    drawHomeGameCard(item, left + (i % 2) * (cardW + gap), y + Math.floor(i / 2) * (cardH + gap), cardW, cardH, i);
+  });
+  y += cardH * 2 + gap + secGap;
+  // 5. Invitación a la orquesta real (antes del desafío diario por su prioridad institucional)
+  const inviteH = Math.max(92, 84 * U);
+  drawHomeInvite(left, y, fullW, inviteH);
+  y += inviteH + secGap;
+  // 6. Desafío del día
+  const dailyH = Math.max(92, 84 * U);
+  drawHomeDaily(left, y, fullW, dailyH);
+  y += dailyH + secGap + titleH * 0.6;
+  // 7. Eventos especiales: la sección completa se oculta si no hay eventos activos.
+  if (events.length) {
+    homeSection(HL('🎉 EVENTOS ESPECIALES', '🎉 SPECIAL EVENTS'), y, '#00DFFF');
+    y += titleH * 0.6;
+    const eventH = Math.max(84, 78 * U);
+    drawHomeEvents(left, y, fullW, events, eventH);
+    y += events.length * (eventH + 10 * U) - 10 * U + secGap + titleH * 0.6;
+  }
+  // 8. Herramientas musicales
+  homeSection(HL('🎵 HERRAMIENTAS MUSICALES', '🎵 MUSIC TOOLS'), y, '#00DFFF');
+  y += titleH * 0.6;
+  const tileH = Math.max(54, 50 * U);
+  [
+    { icon: '🎻', label: HL('Afinador', 'Tuner'), color: '#00A8C8', fn: openTuner },
+    { icon: '🥁', label: HL('Metrónomo', 'Metronome'), color: '#C21AA0', fn: openMetronome },
+  ].forEach((item, i) => drawHomeTile(item, left + i * (cardW + gap), y, cardW, tileH));
+  y += tileH + secGap + titleH * 0.6;
+  // 9. Comunidad (y ajustes)
+  homeSection(HL('🤝 COMUNIDAD', '🤝 COMMUNITY'), y, '#FFD52B');
+  y += titleH * 0.6;
+  [
+    { icon: '🎼', label: HL('Orquesta', 'Orchestra'), color: '#8B20F5', fn: () => { selectedGuideInstrument = -1; scene = 'instrument-guide'; } },
+    { icon: '📚', label: HL('Clase', 'Class'), color: '#19B85A', fn: () => { scene = 'clase'; } },
+    { icon: '🎯', label: HL('Misiones', 'Missions'), color: '#1269F3', fn: () => { scene = 'missions'; } },
+    { icon: '🤝', label: 'Sponsors', color: '#C99A00', fn: openSponsors },
+  ].forEach((item, i) => drawHomeTile(item, left + (i % 2) * (cardW + gap), y + Math.floor(i / 2) * (tileH + gap), cardW, tileH));
+  y += tileH * 2 + gap * 2;
+  drawHomeTile({ icon: '⚙', label: HL('Ajustes', 'Settings'), color: '#465bd8', fn: openSettings }, left, y, fullW, tileH);
+  // Margen final amplio: la última tarjeta siempre puede subir por encima de la barra inferior.
+  y += tileH + Math.max(24, 20 * U);
+  ctx.restore();
+
+  menuMaxScroll = Math.max(0, y - menuNavTop);
+  menuScroll = Math.max(0, Math.min(menuScroll, menuMaxScroll));
+  menuGamesAnchor = Math.min(menuGamesAnchor, menuMaxScroll);
+  // Las zonas táctiles se pasan a coordenadas de pantalla y se recortan al área visible.
+  const pageButtons = buttons.splice(firstButton);
+  pageButtons.forEach((b) => {
+    const top = Math.max(strip, b.y - menuScroll);
+    const bottom = Math.min(menuNavTop, b.y - menuScroll + b.h);
+    if (bottom > top) buttons.push({ ...b, y: top, h: bottom - top });
+  });
+  ctx.fillStyle = 'rgba(7,8,26,0.94)';
+  ctx.fillRect(0, 0, W, strip);
+  drawBottomNav(currentNavItem);
+}
+
+// Versión anterior del menú (sin uso; se conserva como referencia hasta confirmar la nueva en Android).
+function drawMenuLegacy() {
   drawMenuBackdrop(true);
 
   const navH = Math.max(56 * U, 50);
@@ -4868,7 +5576,11 @@ function drawProfileSectionHeader(label, y, accent, icon = '') {
 }
 
 function drawProfileChoiceCard(rect, { group, index, image, label, accent, imageHeight }) {
-  const selected = (group === 'avatar' ? profile.avatar : group === 'instrument' ? profile.instrument : profile.composer) === index;
+  const selected = group === 'extraInstrument'
+    ? profile.extraInstrument === PROFILE_EXTRA_INSTRUMENTS[index]?.key
+    : group === 'instrument'
+      ? !profile.extraInstrument && profile.instrument === index
+      : (group === 'avatar' ? profile.avatar : profile.composer) === index;
   const pulseActive = profilePulse.group === group && profilePulse.index === index && profilePulse.ends > time;
   const bounce = pulseActive ? Math.sin(((profilePulse.ends - time) / 0.48) * Math.PI) * 4 * U : 0;
   const clippedTop = Math.max(rect.y, profileScrollTop);
@@ -4971,13 +5683,23 @@ function drawProfileHero() {
   ctx.fillStyle = 'rgba(18,105,243,0.5)';
   ctx.beginPath(); ctx.arc(cx, cy, avatarSize * 0.54, 0, Math.PI * 2); ctx.fill();
   ctx.restore();
-  avatarBadge(profile.avatar, cx, cy - heroBounce, avatarSize);
+  const posePreview = avatarFullImage(profile.avatar);
+  if (profile.extraInstrument && posePreview !== AVATARS[profile.avatar].img) {
+    // Vista previa de cuerpo entero con el instrumento nuevo, entera dentro del círculo.
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,255,255,0.15)';
+    ctx.beginPath(); ctx.arc(cx, cy - heroBounce, avatarSize / 2, 0, Math.PI * 2); ctx.fill(); ctx.clip();
+    drawGuideInstrumentImage(posePreview, cx, cy - heroBounce + avatarSize * 0.02, avatarSize * 0.84, avatarSize * 0.9);
+    ctx.restore();
+  } else {
+    avatarBadge(profile.avatar, cx, cy - heroBounce, avatarSize);
+  }
   ctx.save();
   ctx.shadowColor = '#00DFFF'; ctx.shadowBlur = 9 * U;
   ctx.strokeStyle = '#00DFFF'; ctx.lineWidth = 3 * U;
   ctx.beginPath(); ctx.arc(cx, cy - heroBounce, avatarSize * 0.51, 0, Math.PI * 2); ctx.stroke();
   ctx.restore();
-  const selectedInstrument = INSTRUMENTS[profile.instrument] || INSTRUMENTS[0];
+  const selectedInstrument = extraInstrumentByKey(profile.extraInstrument) || INSTRUMENTS[profile.instrument] || INSTRUMENTS[0];
   const instrumentBadge = { x: W * 0.015, y: H * 0.283, w: W * 0.30, h: 25 * U };
   drawNeonPanel(instrumentBadge.x, instrumentBadge.y, instrumentBadge.w, instrumentBadge.h,
     profileFamilyColor(selectedInstrument.family), 'rgba(12,26,61,0.98)', 'rgba(12,14,43,0.98)');
@@ -5065,7 +5787,7 @@ function drawProfile() {
   const avatarBottom = avatarCardsY + 3 * avatarH + 2 * rowGap;
   const instrumentHeading = avatarBottom + 17 * U;
   const instrumentCardsY = instrumentHeading + 32 * U;
-  const instrumentRows = Math.ceil(INSTRUMENTS.length / 3);
+  const instrumentRows = Math.ceil((INSTRUMENTS.length + PROFILE_EXTRA_INSTRUMENTS.length) / 3);
   const instrumentBottom = instrumentCardsY + instrumentRows * instrumentH + (instrumentRows - 1) * rowGap;
   const styleHeading = instrumentBottom + 17 * U;
   const styleH = Math.max(62 * U, Math.min(H * 0.094, W * 0.21));
@@ -5091,7 +5813,7 @@ function drawProfile() {
       h: avatarH,
     };
     drawProfileChoiceCard(rect, {
-      group: 'avatar', index, image: avatar.img, label: avatar.name, accent: '#00DFFF', imageHeight: avatarH * 0.72,
+      group: 'avatar', index, image: avatarFullImage(index), label: avatar.name, accent: '#00DFFF', imageHeight: avatarH * 0.72,
     });
   });
 
@@ -5105,6 +5827,20 @@ function drawProfile() {
     };
     drawProfileChoiceCard(rect, {
       group: 'instrument', index, image: instrument.img, label: instrument.name,
+      accent: profileFamilyColor(instrument.family), imageHeight: instrumentH * 0.58,
+    });
+  });
+  // Instrumentos nuevos de personalización: libres desde el inicio, a continuación de los existentes.
+  PROFILE_EXTRA_INSTRUMENTS.forEach((instrument, extraIndex) => {
+    const slot = INSTRUMENTS.length + extraIndex;
+    const rect = {
+      x: marginX + (slot % 3) * (colW + gapX),
+      y: instrumentCardsY + Math.floor(slot / 3) * (instrumentH + rowGap) - profileScroll,
+      w: colW,
+      h: instrumentH,
+    };
+    drawProfileChoiceCard(rect, {
+      group: 'extraInstrument', index: extraIndex, image: instrument.img, label: instrument.name,
       accent: profileFamilyColor(instrument.family), imageHeight: instrumentH * 0.58,
     });
   });
@@ -5723,8 +6459,34 @@ function drawQuizSetup() {
   let modeButtonsY = 0.47;
   let actionY = 0.61;
   if (quizGameKey === 'rosco') {
-    panel(W * 0.08, H * 0.22, W * 0.84, H * 0.16);
-    wrappedText('Recorré las letras del rosco y elegí la respuesta correcta en cada desafío.', W / 2, H * 0.285, W * 0.72, 20, 15, '#fff');
+    // Selector de dificultad (solo modo solitario; los duelos usan el rosco clásico).
+    const lang = getLang() === 'en' ? 'en' : 'es';
+    text(roscoL('Dificultad', 'Difficulty'), W / 2, H * 0.19, 14, '#ffe14d');
+    ROSCO_LEVELS.slice(0, 4).forEach((key, i) => {
+      const x = W * (0.04 + i * 0.235);
+      button(levelName(key, lang), x, H * 0.205, W * 0.22, H * 0.055, () => { selectedRoscoLevel = key; storageSet(ROSCO_LEVEL_KEY, key); },
+        selectedRoscoLevel === key ? '#b34282' : '#3a3a6a', 11);
+    });
+    button(`∞ ${levelName('infinito', lang)}`, W * 0.2, H * 0.27, W * 0.6, H * 0.05, () => { selectedRoscoLevel = 'infinito'; storageSet(ROSCO_LEVEL_KEY, 'infinito'); },
+      selectedRoscoLevel === 'infinito' ? '#b34282' : '#3a3a6a', 12);
+    const info = LEVEL_INFO[selectedRoscoLevel];
+    panel(W * 0.06, H * 0.33, W * 0.88, H * 0.085, 0.8);
+    wrappedText(lang === 'en' ? info.descEn : info.descEs, W / 2, H * 0.353, W * 0.8, 15, 11.5, '#fff');
+    const rec = loadLevelRecords()[selectedRoscoLevel];
+    const recText = rec && rec.score
+      ? roscoL(`Récord: ${rec.score} pts · ${rec.roscos} roscos${selectedRoscoLevel === 'infinito' ? ` · máx. ${labelForStageIndex(rec.stage, 'es')}` : ''}`,
+        `Best: ${rec.score} pts · ${rec.roscos} wheels${selectedRoscoLevel === 'infinito' ? ` · max ${labelForStageIndex(rec.stage, 'en')}` : ''}`)
+      : roscoL(`Errores permitidos: ${info.maxErrors} · ×${info.mult}`, `Mistakes allowed: ${info.maxErrors} · ×${info.mult}`);
+    text(recText, W / 2, H * 0.402, 10.5, '#4df0ff');
+    text(roscoL('Respuestas', 'Answers'), W / 2, H * 0.44, 12, '#ffe14d');
+    const setTyping = (v) => { roscoTyping = v; storageSet(ROSCO_TYPING_KEY, String(v)); };
+    button(roscoL('Opciones', 'Choices'), W * 0.1, H * 0.452, W * 0.38, H * 0.048, () => setTyping(false), !roscoTyping ? '#22a86b' : '#3a3a6a', 12);
+    button(roscoL('✍ Escribir (×1,5)', '✍ Type (×1.5)'), W * 0.52, H * 0.452, W * 0.38, H * 0.048, () => setTyping(true), roscoTyping ? '#22a86b' : '#3a3a6a', 12);
+    const unlocked = ACHIEVEMENTS.filter((a) => roscoProgress.ach[a.id]).length;
+    text(`🏅 ${roscoL('Logros', 'Achievements')} ${unlocked}/${ACHIEVEMENTS.length}`, W / 2, H * 0.52, 11, '#7ef0a0');
+    modeTitleY = 0.55;
+    modeButtonsY = 0.565;
+    actionY = 0.66;
   } else {
     text('Elegí un tópico', W / 2, H * 0.22, 15, '#ffe14d');
     QUIZ_TOPICS.forEach((topic, i) => {
@@ -5755,6 +6517,7 @@ function drawQuizSetup() {
   } else {
     button('Crear / unirme a una sala', W * 0.12, H * actionY, W * 0.76, H * 0.08, startSelectedQuiz, '#ff3d7f', 17);
     text('Una persona crea una sala y comparte el código con su rival.', W / 2, H * (actionY + 0.105), 11, '#fff');
+    if (quizGameKey === 'rosco') text(roscoL('Los duelos usan el rosco clásico.', 'Duels use the classic wheel.'), W / 2, H * (actionY + 0.135), 10, '#cfd6ff');
   }
   button('Volver', W * 0.3, H * 0.87, W * 0.4, H * 0.06, returnToMenu, '#3a4bd8');
 }
@@ -5897,7 +6660,7 @@ function drawQuizGame(bob) {
     // Barra de estado del maratón: tres fichas equilibradas, por encima de la ruleta.
     const done = Object.keys(st.roscoResults || {}).length;
     const chips = [
-      [`${roscoL('ROSCO', 'WHEEL')} ${marathon.rosco}`, tierLabel(marathon.rosco, getLang()), '#ffe14d', 11.5],
+      [`${roscoL('ROSCO', 'WHEEL')} ${marathon.rosco}`, stageLabel(marathon.level, marathon.rosco, getLang()), '#ffe14d', 11],
       [roscoL('RESPONDIDAS', 'ANSWERED'), `${Math.min(done, total)}/${total}`, '#ffffff', 12.5],
       [roscoL('COMPLETADOS', 'COMPLETED'), String(marathon.completed), '#ffe14d', 13.5],
     ];
@@ -5913,7 +6676,10 @@ function drawQuizGame(bob) {
   } else text(isDuel ? `DUELO · ${duel.code} · ${round + 1}/${total}${difficultyTag}` : `${game.key === 'rosco' ? 'ROSCO MUSICAL' : QUIZ_TOPICS.find((item) => item.key === topic)?.label || 'Desafío musical'} · ${round + 1}/${total}${difficultyTag}`, W / 2, statusY, 12, '#4df0ff');
   const roscoPhase = q.letter ? phase : null;
   const roscoResults = isDuel ? duel.roscoResults : st.roscoResults;
-  if (q.letter) drawRoscoWheel(isDuel ? duel.roscoSpin : st.roscoSpin, roscoPhase, roscoResults, !!marathon);
+  // Preguntas audiovisuales: tras el giro, el recurso ocupa el lugar de la ruleta.
+  const showMedia = marathon && q.media && (phase === 'question' || phase === 'feedback');
+  if (showMedia) drawRoscoMedia(q);
+  else if (q.letter) drawRoscoWheel(isDuel ? duel.roscoSpin : st.roscoSpin, roscoPhase, roscoResults, !!marathon);
   const questionTop = marathon && q.letter ? 0.44 : q.letter ? 0.42 : 0.25;
   // Distribución vertical propia del maratón (los duelos conservan la suya).
   const L = marathon && q.letter
@@ -5938,7 +6704,9 @@ function drawQuizGame(bob) {
     ctx.fillStyle = '#ffe14d'; ctx.fillRect(W * 0.12, timerY, W * 0.76 * remaining, 5 * U);
     if (game.key === 'sinfonico') text(`${Math.max(0, Math.ceil(timeLimit - elapsed))} s`, W * 0.9, timerY - 5 * U, 10, '#ffe14d', 'right');
   }
-  q.options.forEach((option, i) => {
+  const typingNow = marathon && st.typing;
+  if (typingNow && phase === 'question') text(roscoL('Escribí la respuesta abajo ⌨', 'Type your answer below ⌨'), W / 2, H * 0.62, 13, '#4df0ff');
+  if (!typingNow) q.options.forEach((option, i) => {
     let state = '';
     let choose = () => {};
     if (!answered && phase === 'question') {
@@ -5962,7 +6730,81 @@ function drawQuizGame(bob) {
   }
 }
 
-// Felicitación breve entre roscos del maratón; continúa sola tras la pausa.
+// Dibuja imagen, figura o signo; para audio, un botón grande para volver a escuchar.
+function drawRoscoMedia(q) {
+  const media = q.media;
+  const cx = W / 2, cy = H * 0.3, box = Math.min(W * 0.5, H * 0.2);
+  drawNeonPanel(cx - box * 0.65, cy - box * 0.55, box * 1.3, box * 1.1, '#4df0ff', 'rgba(30,24,70,0.95)', 'rgba(12,14,40,0.98)');
+  ctx.save();
+  if (media.type === 'image') {
+    const img = roscoInstrument(media.key)?.img;
+    if (img && img.naturalWidth) {
+      const s = Math.min(box / img.naturalWidth, box / img.naturalHeight);
+      ctx.drawImage(img, cx - img.naturalWidth * s / 2, cy - img.naturalHeight * s / 2, img.naturalWidth * s, img.naturalHeight * s);
+    }
+  } else if (media.type === 'figure' || media.type === 'symbol') {
+    ctx.strokeStyle = '#fff'; ctx.fillStyle = '#fff'; ctx.lineWidth = 4 * U; ctx.lineCap = 'round';
+    const r = box * 0.13;
+    if (media.type === 'figure') {
+      const hx = cx - r * 0.6, hy = cy + box * 0.22;
+      ctx.beginPath(); ctx.ellipse(hx, hy, r * 1.25, r * 0.85, -0.35, 0, Math.PI * 2);
+      if (media.key === 'whole' || media.key === 'half') ctx.stroke(); else ctx.fill();
+      if (media.key !== 'whole') {
+        const sx = hx + r * 1.15, top = hy - box * 0.6;
+        ctx.beginPath(); ctx.moveTo(sx, hy - r * 0.2); ctx.lineTo(sx, top); ctx.stroke();
+        const flags = media.key === 'eighth' ? 1 : media.key === 'sixteenth' ? 2 : 0;
+        for (let f = 0; f < flags; f++) {
+          const fy = top + f * r * 1.1;
+          ctx.beginPath(); ctx.moveTo(sx, fy); ctx.quadraticCurveTo(sx + r * 1.6, fy + r * 0.9, sx + r * 1.1, fy + r * 2.4); ctx.stroke();
+        }
+      }
+    } else if (media.key === 'fermata') {
+      ctx.beginPath(); ctx.arc(cx, cy + r, box * 0.3, Math.PI, 0); ctx.stroke();
+      ctx.beginPath(); ctx.arc(cx, cy + r * 0.4, r * 0.35, 0, Math.PI * 2); ctx.fill();
+    } else if (media.key === 'accent') {
+      ctx.lineWidth = 7 * U;
+      ctx.beginPath(); ctx.moveTo(cx - box * 0.28, cy - box * 0.18); ctx.lineTo(cx + box * 0.28, cy); ctx.lineTo(cx - box * 0.28, cy + box * 0.18); ctx.stroke();
+    } else {
+      const glyph = { sharp: '♯', flat: '♭', natural: '♮' }[media.key] || '?';
+      ctx.font = `${box * 0.75}px serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(glyph, cx, cy);
+    }
+  }
+  ctx.restore();
+  if (!['image', 'figure', 'symbol'].includes(media.type)) {
+    const label = muted ? roscoL('🔇 Activá el sonido', '🔇 Turn sound on') : roscoL('🔊 Escuchar de nuevo', '🔊 Listen again');
+    button(label, cx - box * 0.6, cy - box * 0.16, box * 1.2, box * 0.32, () => playRoscoMedia(q), '#3a4bd8', 14);
+  }
+}
+
+// Revisión paginada de errores (pausa el rosco mientras está abierta).
+function openRoscoReview(entries, onClose) { roscoReview = { entries: entries || [], page: 0, onClose }; }
+function drawRoscoReview() {
+  buttons = []; // la revisión tapa todo: solo valen sus propios botones
+  const r = roscoReview;
+  const per = 4;
+  const pages = Math.max(1, Math.ceil(r.entries.length / per));
+  r.page = Math.min(r.page, pages - 1);
+  ctx.fillStyle = 'rgba(8,10,28,0.94)'; ctx.fillRect(0, 0, W, H);
+  title(roscoL('Revisión de errores', 'Mistake review'), W / 2, H * 0.08, 20);
+  if (!r.entries.length) text(roscoL('¡No hubo errores! 🎉', 'No mistakes! 🎉'), W / 2, H * 0.4, 16, '#7ef0a0');
+  r.entries.slice(r.page * per, r.page * per + per).forEach((e, i) => {
+    const y = H * (0.12 + i * 0.175);
+    panel(W * 0.05, y, W * 0.9, H * 0.16, 0.85);
+    text(`${e.letter} · ${roscoL('Tu respuesta', 'Your answer')}: ${e.given}`, W * 0.09, y + H * 0.028, 11, '#ff9a9a', 'left');
+    wrappedText(e.prompt, W / 2, y + H * 0.06, W * 0.8, 15, 11.5, '#fff');
+    text(`✔ ${e.answer}`, W * 0.09, y + H * 0.112, 12.5, '#7ef0a0', 'left');
+    if (e.explain) wrappedText(e.explain, W / 2, y + H * 0.14, W * 0.82, 13, 9.5, '#ffe14d');
+  });
+  if (pages > 1) {
+    text(`${r.page + 1}/${pages}`, W / 2, H * 0.845, 13, '#4df0ff');
+    if (r.page > 0) button('‹', W * 0.15, H * 0.815, W * 0.18, H * 0.05, () => { r.page--; }, '#3a3a6a', 18);
+    if (r.page < pages - 1) button('›', W * 0.67, H * 0.815, W * 0.18, H * 0.05, () => { r.page++; }, '#3a3a6a', 18);
+  }
+  button(roscoL('Cerrar', 'Close'), W * 0.3, H * 0.89, W * 0.4, H * 0.06, () => { const fn = r.onClose; roscoReview = null; fn?.(); }, '#ff3d7f', 16);
+}
+
+// Felicitación entre roscos del maratón; continúa sola tras la pausa o con «Continuar».
 function drawRoscoCompleteOverlay() {
   const m = st.marathon;
   const k = Math.min(1, st.transitionTime / 0.35);
@@ -5972,9 +6814,12 @@ function drawRoscoCompleteOverlay() {
   ctx.fillRect(0, 0, W, H);
   drawNeonPanel(W * 0.08, H * 0.3, W * 0.84, H * 0.36, '#FFD52B', 'rgba(73,17,145,0.96)', 'rgba(17,20,67,0.98)');
   title(roscoL('¡Rosco completado!', 'Wheel completed!'), W / 2, H * 0.385, 22);
-  wrappedText(roscoL('¡Excelente! Ahora las preguntas serán más difíciles.', 'Excellent! Now the questions will get harder.'), W / 2, H * 0.44, W * 0.72, 19, 14, '#ffffff');
+  const errs = m.lastErrors || [];
+  wrappedText(errs.length
+    ? roscoL(`¡Superado! Tuviste ${errs.length} error${errs.length === 1 ? '' : 'es'} (máximo ${m.params.maxErrors}).`, `Passed! ${errs.length} mistake${errs.length === 1 ? '' : 's'} (max ${m.params.maxErrors}).`)
+    : roscoL('¡Perfecto, sin errores!', 'Perfect, no mistakes!'), W / 2, H * 0.44, W * 0.72, 19, 14, '#ffffff');
   text(roscoL(`Siguiente: rosco ${m.rosco + 1}`, `Next: wheel ${m.rosco + 1}`), W / 2, H * 0.53, 17, '#4df0ff');
-  text(roscoL(`Dificultad: ${tierLabel(m.rosco + 1, 'es')}`, `Difficulty: ${tierLabel(m.rosco + 1, 'en')}`), W / 2, H * 0.57, 13, '#ffe14d');
+  text(roscoL(`Nivel: ${stageLabel(m.level, m.rosco + 1, 'es')}`, `Level: ${stageLabel(m.level, m.rosco + 1, 'en')}`), W / 2, H * 0.57, 13, '#ffe14d');
   text(roscoL(`Puntaje acumulado: ${score}`, `Total score: ${score}`), W / 2, H * 0.62, 12, '#ffffff');
   const remain = Math.max(0, ROSCO_TRANSITION_TIME - st.transitionTime);
   ctx.fillStyle = 'rgba(255,255,255,0.2)';
@@ -5982,6 +6827,9 @@ function drawRoscoCompleteOverlay() {
   ctx.fillStyle = '#FFD52B';
   ctx.fillRect(W * 0.2, H * 0.64, W * 0.6 * (remain / ROSCO_TRANSITION_TIME), 4 * U);
   ctx.restore();
+  if (errs.length) button(roscoL(`Revisar errores (${errs.length})`, `Review mistakes (${errs.length})`), W * 0.1, H * 0.68, W * 0.38, H * 0.06, () => openRoscoReview(errs), '#3a4bd8', 12);
+  button(roscoL('Continuar ▶', 'Continue ▶'), errs.length ? W * 0.52 : W * 0.3, H * 0.68, errs.length ? W * 0.38 : W * 0.4, H * 0.06,
+    () => { if (st.phase === 'rosco-complete') beginNextMarathonRosco(); }, '#22a86b', 13);
 }
 
 function drawPlay() {
@@ -5997,7 +6845,7 @@ function drawPlay() {
   if (!duel && !st.quiz) text(rival ? `🎯 ${rival.name}: ${rival.score - score} pts para superarlo` : '👑 ¡Vas primero!', W / 2, H * 0.145, 11, '#ffe14d');
   button('✕', W * 0.03, H * 0.012, 40 * U, 34 * U, returnToMenu, '#333355', 15);
   const bob = Math.sin(time * 6) * 4;
-  if (st.quiz || duel) { drawQuizGame(bob); return; }
+  if (st.quiz || duel) { drawQuizGame(bob); if (roscoReview && !duel) drawRoscoReview(); return; }
 
   if (game.key === 'dirigir') {
     drawConductorStage();
@@ -6096,7 +6944,7 @@ function drawResult() {
   drawCover(STAGES[selectedStage].img);
   ctx.fillStyle = 'rgba(8,12,24,0.55)';
   ctx.fillRect(0, 0, W, H);
-  drawFit(AVATARS[profile.avatar].img, W / 2, H * 0.5, H * 0.2, -Math.abs(Math.sin(time * 5)) * 15);
+  drawFit(avatarFullImage(profile.avatar), W / 2, H * 0.5, H * 0.2, -Math.abs(Math.sin(time * 5)) * 15);
   title('¡BRAVO!', W / 2, H * 0.1, 36);
   text(game.title, W / 2, H * 0.145, 16, '#4df0ff');
   title(score + ' PTS', W / 2, H * 0.205, 28, '#ffffff');
@@ -6109,17 +6957,22 @@ function drawResult() {
   if (marathonResult) {
     // Resumen del maratón: total, roscos completados, aciertos y récord personal.
     const m = st.marathon;
-    panel(W * 0.08, H * 0.3, W * 0.84, H * 0.175, 0.85);
+    const lang = getLang() === 'en' ? 'en' : 'es';
+    panel(W * 0.08, H * 0.3, W * 0.84, H * 0.2, 0.85);
     text(m.exhausted
       ? roscoL('¡Completaste todas las preguntas disponibles!', 'You answered every available question!')
-      : roscoL(`Rosco ${m.rosco} · ${tierLabel(m.rosco, 'es')}`, `Wheel ${m.rosco} · ${tierLabel(m.rosco, 'en')}`), W / 2, H * 0.33, 13, '#ffe14d');
-    text(roscoL(`Roscos completados: ${m.completed}  ·  Respuestas correctas: ${st.correctCount}`, `Wheels completed: ${m.completed}  ·  Correct answers: ${st.correctCount}`), W / 2, H * 0.365, 11.5, '#ffffff');
+      : `${levelName(m.level, lang)} · ${roscoL('rosco', 'wheel')} ${m.rosco} (${stageLabel(m.level, m.rosco, lang)})`, W / 2, H * 0.33, 12.5, '#ffe14d');
+    text(roscoL(`Roscos superados: ${m.completed}  ·  Correctas: ${st.correctCount}`, `Wheels passed: ${m.completed}  ·  Correct: ${st.correctCount}`), W / 2, H * 0.362, 11.5, '#ffffff');
+    if (m.level === 'infinito') text(roscoL(`Escalón máximo: ${labelForStageIndex(m.maxStage, 'es')}`, `Highest step: ${labelForStageIndex(m.maxStage, 'en')}`), W / 2, H * 0.39, 11, '#4df0ff');
     if (m.record) {
-      text(roscoL(`Récord personal: ${m.record.score} pts · ${m.record.roscos} roscos`, `Personal best: ${m.record.score} pts · ${m.record.roscos} wheels`), W / 2, H * 0.4, 11.5, m.record.newScore ? '#7ef0a0' : '#4df0ff');
-      if (m.record.newScore) text(roscoL('¡Nuevo récord personal!', 'New personal best!'), W / 2, H * 0.43, 12, '#7ef0a0');
+      text(roscoL(`Récord del nivel: ${m.record.score} pts · ${m.record.roscos} roscos`, `Level best: ${m.record.score} pts · ${m.record.roscos} wheels`), W / 2, H * 0.418, 11.5, m.record.newScore ? '#7ef0a0' : '#4df0ff');
+      if (m.record.newScore) text(roscoL('¡Nuevo récord del nivel!', 'New level best!'), W / 2, H * 0.445, 12, '#7ef0a0');
     }
-    if (m.exhausted) text(roscoL('Pronto sumaremos más preguntas para seguir el maratón.', 'More questions are coming to extend the marathon.'), W / 2, H * 0.46, 9.5, '#cfd6ff');
-    else if (score > ROSCO_RANKING_MAX) text(roscoL(`El ranking registra hasta ${ROSCO_RANKING_MAX} pts.`, `The leaderboard records up to ${ROSCO_RANKING_MAX} pts.`), W / 2, H * 0.46, 9.5, '#cfd6ff');
+    const ach = st.newAchievements || [];
+    if (ach.length) text(`🏅 ${ach.slice(0, 3).map((a) => `${a.icon} ${a[lang]}`).join(' · ')}${ach.length > 3 ? ' …' : ''}`, W / 2, H * 0.472, 10, '#7ef0a0');
+    if (m.exhausted) text(roscoL('Pronto sumaremos más preguntas para seguir el maratón.', 'More questions are coming to extend the marathon.'), W / 2, H * 0.492, 9.5, '#cfd6ff');
+    else if (score > ROSCO_RANKING_MAX) text(roscoL(`El ranking registra hasta ${ROSCO_RANKING_MAX} pts.`, `The leaderboard records up to ${ROSCO_RANKING_MAX} pts.`), W / 2, H * 0.492, 9.5, '#cfd6ff');
+    if (m.allErrors.length) button(roscoL(`📖 Revisar errores (${m.allErrors.length})`, `📖 Review mistakes (${m.allErrors.length})`), W * 0.2, H * 0.686, W * 0.6, H * 0.046, () => openRoscoReview(m.allErrors), '#555078', 13);
   }
   if (duel?.finalScores?.length) {
     const sortedScores = [...duel.finalScores].sort((a, b) => b.score - a.score);
@@ -6135,7 +6988,7 @@ function drawResult() {
     text(`${['🥇', '🥈', '🥉', '4.'][i]} ${r.name}`, W * 0.26, y, 14, r.name === playerName ? '#ffe14d' : '#fff', 'left');
     text(String(r.score), W * 0.85, y, 14, '#4df0ff', 'right');
   });
-  if (score >= 100 && gamesWon >= 4 && gamesWon % 4 === 0 && !orchestraPromptOpenedForResult) {
+  if (score >= 100 && gamesWon >= 4 && gamesWon % 4 === 0 && !orchestraPromptOpenedForResult && !(marathonResult && st.marathon.allErrors.length)) {
     drawNeonPanel(W * 0.17, H * 0.67, W * 0.66, H * 0.045, '#FFD52B', 'rgba(73,17,145,0.96)', 'rgba(17,20,67,0.98)');
     text('🎻 Conocé la Orquesta Escuela real', W / 2, H * 0.701, 10.5, '#FFD52B');
     buttons.push({ x: W * 0.17, y: H * 0.665, w: W * 0.66, h: H * 0.07, fn: () => openOrchestraInfo('result') });
@@ -6145,6 +6998,7 @@ function drawResult() {
   if (Math.random() < 0.3) {
     particles.push({ x: Math.random() * W, y: -10, vx: 0, vy: 80, life: 1.5, c: ['#ffd84a', '#ff5a6e', '#6ee7ff'][Math.floor(Math.random() * 3)] });
   }
+  if (roscoReview && marathonResult) drawRoscoReview();
 }
 
 // Título animado, con letras de varios colores, contorno oscuro y extrusión 3D.
@@ -6579,6 +7433,14 @@ function advanceOrchestraInvitation() {
   if (invitationDialogIndex < ORCHESTRA_INVITATION_MESSAGES.length) invitationDialogIndex++;
 }
 
+// Única fuente de verdad para la ubicación de la Orquesta Escuela.
+const ORCHESTRA_LOCATION = Object.freeze({
+  name: 'Orquesta Escuela de Florencio Varela',
+  address: 'Batalla de Chacabuco 68, Florencio Varela, Buenos Aires, Argentina',
+  shortAddress: 'Batalla de Chacabuco 68 — Florencio Varela',
+  mapsUrl: 'https://www.google.com/maps/search/?api=1&query=Orquesta+Escuela+de+Florencio+Varela%2C+Batalla+de+Chacabuco+68%2C+Florencio+Varela%2C+Buenos+Aires%2C+Argentina',
+});
+
 function requestOrchestraLink(url) {
   invitationPendingUrl = url;
 }
@@ -6904,11 +7766,11 @@ function drawOrchestraInfoContact() {
     const cardW = W * 0.90;
     drawNeonPanel(leftX, H * 0.235, cardW, H * 0.222, '#FFD52B', 'rgba(54,40,112,0.96)', 'rgba(19,25,72,0.97)');
     text('📍 ESCUELA N.º 501', W / 2, H * 0.268, 10.2 * scale, '#FFD52B');
-    drawOrchestraInfoCopy('Chacabuco 68 — Florencio Varela', W / 2, H * 0.304,
+    drawOrchestraInfoCopy(ORCHESTRA_LOCATION.shortAddress, W / 2, H * 0.304,
       cardW * 0.9, 8.8 * scale, 10, '#fff', 'center', 2);
     text('Provincia de Buenos Aires', W / 2, H * 0.34, 8 * scale, '#dce6ff');
     drawOrchestraInfoButton('📍 CÓMO LLEGAR', W * 0.13, H * 0.37, W * 0.74, H * 0.064,
-      () => requestOrchestraLink('https://www.google.com/maps/search/?api=1&query=Chacabuco+68+Florencio+Varela+Buenos+Aires'), '#22A879', 9.1, 48);
+      () => requestOrchestraLink(ORCHESTRA_LOCATION.mapsUrl), '#22A879', 9.1, 48);
 
     drawNeonPanel(leftX, H * 0.472, cardW, H * 0.342, '#FF28CC', 'rgba(59,26,112,0.96)', 'rgba(20,24,72,0.97)');
     text('¿QUERÉS SER PARTE?', W / 2, H * 0.505, 10.2 * scale, '#FF9BEA');
@@ -6939,11 +7801,11 @@ function drawOrchestraInfoContact() {
   drawNeonPanel(rightX, panelY, cardW, panelH, '#FF28CC', 'rgba(59,26,112,0.96)', 'rgba(20,24,72,0.97)');
 
   text('📍 ESCUELA N.º 501', leftX + cardW / 2, H * 0.43, 9.6 * scale, '#FFD52B');
-  drawOrchestraInfoCopy('Chacabuco 68 — Florencio Varela', leftX + cardW / 2, H * 0.51,
+  drawOrchestraInfoCopy(ORCHESTRA_LOCATION.shortAddress, leftX + cardW / 2, H * 0.51,
     cardW * 0.9, 8.4 * scale, 10, '#fff', 'center', 2);
   text('Provincia de Buenos Aires', leftX + cardW / 2, H * 0.57, 7.6 * scale, '#dce6ff');
   drawOrchestraInfoButton('📍 CÓMO LLEGAR', leftX + cardW * 0.08, H * 0.62, cardW * 0.84, H * 0.11,
-    () => requestOrchestraLink('https://www.google.com/maps/search/?api=1&query=Chacabuco+68+Florencio+Varela+Buenos+Aires'), '#22A879', 9.4);
+    () => requestOrchestraLink(ORCHESTRA_LOCATION.mapsUrl), '#22A879', 9.4);
 
   text('¿QUERÉS SER PARTE?', rightX + cardW / 2, H * 0.43, 9.6 * scale, '#FF9BEA');
   drawOrchestraInfoCopy('Comunicate con nosotros a través de nuestras redes sociales para consultar cómo inscribirte y comenzar tu aventura musical.',
@@ -7199,6 +8061,7 @@ function render() {
     keyboardFocusIndex = -1;
   }
   buttons = [];
+  syncRoscoTypeBox();
   if (scene === 'countdown') drawCountdown();
   else if (scene === 'intro') drawWelcome();
   else if (scene === 'orchestra-invite') drawOrchestraInvitation();

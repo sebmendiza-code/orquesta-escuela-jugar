@@ -1,0 +1,6 @@
+- Estilo caricatura 2D colorida, expresiva, contornos gruesos, cálida y amistosa
+- Paleta: rojo teatro, dorado, azul noche, crema
+- Personajes de ejemplo reemplazados por una mascota-orquesta: Sebastián, zorro director; nutria violinista; búho profesor. Deben tener balanceo y rebote suave.
+- Instrumentos con ilustraciones grandes, detalladas, nítidas y sin deformación de aspecto
+- Fondos verticales: sala de ensayo, aula de música, gran sala de conciertos; luz cálida móvil y movimiento sutil de cámara
+- Íconos de instrumentos en estilo caricatura a juego

@@ -1,7 +1,7 @@
 // Subí APP_VERSION en cada publicación: el navegador detecta el cambio de este archivo,
 // instala la versión nueva y borra las cachés de recursos anteriores.
 // NUNCA toca localStorage ni IndexedDB (progreso y cola de sincronización van por separado).
-const APP_VERSION = '1.7.0-salieri-infinito';
+const APP_VERSION = '1.10.1-ubicacion-orquesta';
 const CACHE_PREFIX = 'oefv-pwa-';
 const CACHE_NAME = `${CACHE_PREFIX}${APP_VERSION}`;
 // Caché de recursos externos públicos (tipografías y librería de InstantDB). No se borra entre versiones.
@@ -21,6 +21,9 @@ const APP_SHELL = [
   './content-en.js',
   './conducting-school.js',
   './rosco-maraton.js',
+  './rosco-plus.js',
+  './home-progress.js',
+  './events-config.js',
   './sync-queue.js',
   './instant_db_config.js',
   './rosebud-game-defaults.css',
@@ -75,6 +78,10 @@ const ASSETS = [
   'salieri-obstacle-flying-sheets.webp', 'salieri-obstacle-high-stand.webp', 'salieri-obstacle-low-stand.webp',
   'salieri-obstacle-rolling-case.webp', 'salieri-obstacle-sheet-pile.webp', 'salieri-obstacle-violin-case.webp',
   'sum-501-orquesta.webp', 'timbal.webp', 'trombon.webp', 'trompeta.webp', 'viola.webp', 'violin.webp',
+  // Instrumentos de personalización del avatar (v1.10.0): 5 íconos + 7 animales × 5 posturas.
+  'inst-corno.webp', 'inst-tuba.webp', 'inst-fliscorno.webp', 'inst-piano.webp', 'inst-guitarra.webp',
+  ...['zorro', 'nutria', 'buho', 'gato', 'perro', 'panda', 'conejo'].flatMap((animal) =>
+    ['corno', 'tuba', 'fliscorno', 'piano', 'guitarra'].map((key) => `av-${animal}-${key}.webp`)),
 ].map((name) => `./assets/${name}`);
 
 const ESSENTIAL = [...APP_SHELL, ...ASSETS];
