@@ -1,0 +1,16 @@
+<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Diagnóstico temporal de conexión</title><style>body{font:18px system-ui;max-width:580px;padding:32px;margin:auto;background:#f5f7fb;color:#16223d}button{font:inherit;padding:14px 20px;cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:white;padding:16px;border:1px solid #cdd4e3;border-radius:8px}</style><h1>Diagnóstico temporal de conexión</h1><p>Prueba exclusiva de autenticación y ping. Crea un usuario anónimo de diagnóstico; no registra puntajes ni cambia el perfil del juego.</p><button id="test">Probar una vez</button><pre id="result">Pendiente.</pre><script type="module">
+const test=document.querySelector('#test'),result=document.querySelector('#result');
+test.addEventListener('click',async()=>{test.disabled=true;result.textContent='Comprobando autenticación…';try{
+if(location.origin!=='https://sebmendiza-code.github.io') throw Error('Origen incorrecto');
+const {createClient}=await import('https://esm.sh/@supabase/supabase-js@2');
+const u='https://ndceifdvswkazilubiph.supabase.co',k='sb_publishable_IoJNt0jKzqXCmO41LNEQvg_VXo-BxAq';
+const c=createClient(u,k,{auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false}});
+const {data,error}=await c.auth.signInAnonymously({options:{data:{diagnostico:'conexion_4c7e91'}}});
+if(error)throw Error('Autenticación: '+error.message);
+if(!data.session?.access_token||!data.user?.is_anonymous)throw Error('No se obtuvo una sesión anónima válida');
+result.textContent='Autenticación anónima: OK. Probando Edge Function…';
+const r=await fetch(u+'/functions/v1/submit-score',{method:'POST',headers:{apikey:k,Authorization:'Bearer '+data.session.access_token,'Content-Type':'application/json'},body:JSON.stringify({action:'ping'})});
+const body=await r.json();
+result.textContent='Autenticación anónima: OK\nEdge Function: HTTP '+r.status+'\nEstado: '+String(body.status||'desconocido')+'\n'+(r.status===200&&body.status==='ok'?'PRUEBA APROBADA':'PRUEBA NO APROBADA');
+}catch(e){result.textContent='PRUEBA NO APROBADA\n'+String(e.message||e);}});
+</script></html>
