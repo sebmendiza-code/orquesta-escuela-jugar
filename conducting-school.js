@@ -2,6 +2,7 @@
 // Módulo independiente: dibuja con los helpers del juego (host) y guarda su progreso en una clave local propia.
 // No usa puntajes, vidas, ranking ni penalizaciones.
 import { getLang } from './i18n.js';
+import { appStorage } from './app-storage.js';
 
 const L = (es, en) => (getLang() === 'en' ? en : es);
 const STORE_KEY = 'oefv-escuela-direccion';
@@ -94,7 +95,7 @@ const LESSONS = [
 // ---------- Progreso local ----------
 function loadProgress() {
   try {
-    const data = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
+    const data = JSON.parse(appStorage.getItem(STORE_KEY) || 'null');
     if (data && typeof data === 'object' && data.lessons) return data;
   } catch (e) { /* datos dañados o almacenamiento bloqueado */ }
   return { v: 1, lessons: {} };
@@ -114,7 +115,7 @@ export function createConductingSchool(host) {
   let pressInZone = false;
 
   function save() {
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(progress)); } catch (e) { /* sin persistencia */ }
+    try { appStorage.setItem(STORE_KEY, JSON.stringify(progress)); } catch (e) { /* sin persistencia */ }
   }
   function rec(id) {
     if (!progress.lessons[id]) progress.lessons[id] = { sessions: 0 };

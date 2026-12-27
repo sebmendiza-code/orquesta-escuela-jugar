@@ -2,12 +2,14 @@
 // Las claves son los textos originales en español: si falta una traducción se muestra el español (respaldo).
 // La preferencia se guarda en localStorage con una clave propia (no forma parte del perfil ni del progreso).
 
+import { appStorage } from './app-storage.js';
+
 const LANG_KEY = 'orquesta-lang';
 const listeners = new Set();
 
 function detectLanguage() {
   try {
-    const saved = localStorage.getItem(LANG_KEY);
+    const saved = appStorage.getItem(LANG_KEY);
     if (saved === 'es' || saved === 'en') return saved;
   } catch (e) { /* almacenamiento bloqueado */ }
   const langs = (navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || 'es']);
@@ -20,7 +22,7 @@ export function setLang(next) {
   if (next !== 'es' && next !== 'en') return;
   lang = next;
   cache.clear();
-  try { localStorage.setItem(LANG_KEY, next); } catch (e) { /* sin persistencia */ }
+  try { appStorage.setItem(LANG_KEY, next); } catch (e) { /* sin persistencia */ }
   applyDocumentLanguage();
   listeners.forEach((fn) => { try { fn(lang); } catch (e) { /* ignorar */ } });
 }

@@ -1,12 +1,21 @@
 // Subí APP_VERSION en cada publicación: el navegador detecta el cambio de este archivo,
 // instala la versión nueva y borra las cachés de recursos anteriores.
 // NUNCA toca localStorage ni IndexedDB (progreso y cola de sincronización van por separado).
-const APP_VERSION = '1.10.1-ubicacion-orquesta';
+const APP_VERSION = '1.3.0-verano-2027';
+// Etapa DEV-0 (Remix DEV): prefijos propios. No empiezan con 'oefv-pwa-' / 'oefv-ext-', así que la copia
+// ESTABLE (mismo origen web) nunca los borra y esta copia nunca borra ni usa las cachés de la ESTABLE.
 const CACHE_PREFIX = 'oefv-pwa-';
 const CACHE_NAME = `${CACHE_PREFIX}${APP_VERSION}`;
 // Caché de recursos externos públicos (tipografías y librería de InstantDB). No se borra entre versiones.
 const EXTERNAL_CACHE = 'oefv-ext-v1';
 const EXTERNAL_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com', 'esm.sh'];
+
+// Etapa 3.3d: precarga más suave. Con 6 descargas en paralelo, la vista previa rechazaba pedidos al estrenar
+// una revisión (main.js no cargaba, faltaban 45 archivos y fallaba el ranking TEST). Ahora: 2 en paralelo,
+// pausa breve entre archivos y más reintentos con espera creciente.
+const PRECACHE_CONCURRENCY = 2;
+const PRECACHE_GAP_MS = 60;
+const PRECACHE_TRIES = 5;
 
 // Código del juego.
 // './' no se precarga: algunos servidores (como la vista previa) lo redirigen y la descarga falla.
@@ -15,6 +24,7 @@ const APP_SHELL = [
   './index.html',
   './main.js',
   './salieri-escape.js',
+  './salieri-patrones.js',
   './music-tools.js',
   './sponsors-config.js',
   './i18n.js',
@@ -25,12 +35,27 @@ const APP_SHELL = [
   './home-progress.js',
   './events-config.js',
   './sync-queue.js',
+  './leaderboard.js',
   './instant_db_config.js',
   './rosebud-game-defaults.css',
   './rosebud-game-defaults.js',
   './manifest.webmanifest',
   './app-icon.svg',
   './pwa.js',
+  './app-storage.js',
+  './score-backend.js',
+  './supabase_config.js',
+  './dev-config.js',
+  // Etapa 3.3d: módulos de Supabase TEST que main.js carga con import(); sin ellos el modo avión (C3) los perdía.
+  './supabase-test-client.js',
+  './supabase-test-features.js',
+  './supabase-sync-transport.js',
+  // Ritmo Sinfónico. Las grabaciones y muestras no se precargan por su tamaño: quedan guardadas al jugar cada obra una vez.
+  './ritmo2/ritmo-sinfonico.html', './ritmo2/creditos-musicales.html',
+  './ritmo2/engine.js', './ritmo2/sampler.js', './ritmo2/obras/himno-alegria.js',
+  ...['afinacion.js', 'app.js', 'audio.js', 'calibrar.js', 'capricho-5.js', 'escena.js', 'niveles.js', 'oda-alegria.js', 'online.js', 'reserva.js', 'sinfonico.css']
+    .map((name) => `./ritmo2/sinfonico/${name}`),
+  ...['badinerie-flauta-60s', 'danza-hungara-5-60s', 'primavera-violin-60s'].map((name) => `./ritmo2/patrones/${name}.json`),
 ];
 
 // Recursos: lista tomada del inventario real de assets del proyecto (no hay rutas inventadas).
@@ -78,6 +103,10 @@ const ASSETS = [
   'salieri-obstacle-flying-sheets.webp', 'salieri-obstacle-high-stand.webp', 'salieri-obstacle-low-stand.webp',
   'salieri-obstacle-rolling-case.webp', 'salieri-obstacle-sheet-pile.webp', 'salieri-obstacle-violin-case.webp',
   'sum-501-orquesta.webp', 'timbal.webp', 'trombon.webp', 'trompeta.webp', 'viola.webp', 'violin.webp',
+  // Desafío de Verano 2027 y Ritmo Sinfónico
+  'evento-verano-escenario.webp', 'evento-premio-remera.webp', 'evento-premio-taza.webp', 'evento-premio-llavero.webp',
+  'sinfonico-gamer-escenario.webp', 'sinfonico-nutria-violin.webp', 'sinfonico-conejo-violin.webp', 'sinfonico-zorro-virtuoso.webp',
+  'afinando_la_orquesta.mp3',
   // Instrumentos de personalización del avatar (v1.10.0): 5 íconos + 7 animales × 5 posturas.
   'inst-corno.webp', 'inst-tuba.webp', 'inst-fliscorno.webp', 'inst-piano.webp', 'inst-guitarra.webp',
   ...['zorro', 'nutria', 'buho', 'gato', 'perro', 'panda', 'conejo'].flatMap((animal) =>
@@ -93,17 +122,26 @@ const OPTIONAL_EXTERNAL = [
   'https://esm.sh/@instantdb/core@0.22.155',
 ];
 
-async function addWithRetry(cache, url, tries = 3) {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function addWithRetry(cache, url, tries = PRECACHE_TRIES) {
   let lastError = null;
   for (let i = 0; i < tries; i++) {
     try {
+      // Ya guardado por un intento anterior de esta misma versión: no se vuelve a descargar.
+      if (await cache.match(url)) return;
       const response = await fetch(new Request(url, { cache: 'reload' }));
-      if (!response.ok) throw new Error(`${url} → HTTP ${response.status}`);
+      if (!response.ok) {
+        const err = new Error(`${url} → HTTP ${response.status}`);
+        err.retryAfter = Number(response.headers.get('retry-after')) || 0;
+        throw err;
+      }
       await cache.put(url, response);
       return;
     } catch (error) {
       lastError = error;
-      await new Promise((r) => setTimeout(r, 400 * (i + 1)));
+      // Espera creciente (0,8 s, 1,6 s, 3,2 s…); respeta Retry-After si el servidor lo indica.
+      await sleep(Math.max(800 * 2 ** i, (error.retryAfter || 0) * 1000));
     }
   }
   throw lastError;
@@ -117,13 +155,14 @@ async function broadcast(message) {
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
-    // Descarga por tandas para no saturar conexiones móviles.
+    // Descarga por tandas pequeñas para no saturar la vista previa ni las conexiones móviles.
     const queue = ESSENTIAL.slice();
     const failed = [];
-    const workers = Array.from({ length: 6 }, async () => {
+    const workers = Array.from({ length: PRECACHE_CONCURRENCY }, async () => {
       while (queue.length) {
         const url = queue.shift();
         try { await addWithRetry(cache, url); } catch (error) { failed.push(url); }
+        await sleep(PRECACHE_GAP_MS);
       }
     });
     await Promise.all(workers);
@@ -172,7 +211,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
 
   // Externos públicos: caché primero con actualización en segundo plano. La API y los websockets
-  // de InstantDB (otros dominios) no se interceptan ni se guardan.
+  // de InstantDB/Supabase (otros dominios) no se interceptan ni se guardan.
   if (url.origin !== self.location.origin) {
     if (!EXTERNAL_HOSTS.includes(url.hostname)) return;
     event.respondWith((async () => {
@@ -203,6 +242,12 @@ self.addEventListener('fetch', (event) => {
       const response = await fetch(request, { cache: 'no-cache' });
       if (response.ok && response.status === 200 && (response.type === 'basic' || response.type === 'default')) {
         cache.put(request, response.clone()).catch(() => {});
+        return response;
+      }
+      // Etapa 3.3d: si la vista previa rechaza el pedido (429/5xx), se usa la copia en caché antes que el error.
+      if (response.status === 429 || response.status >= 500) {
+        const cached = await cache.match(request, { ignoreSearch: true });
+        if (cached) return cached;
       }
       return response;
     } catch (error) {

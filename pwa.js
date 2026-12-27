@@ -1,3 +1,7 @@
+import { appStorage } from './app-storage.js';
+// Etapa DEV-0: la marca «listo sin conexión» va por el adaptador (en DEV queda como 'oefvdev:oefv-offline-ready').
+const readReady = () => { try { return appStorage.getItem('oefv-offline-ready'); } catch (e) { return null; } };
+
 const canUseServiceWorker = 'serviceWorker' in navigator
   && (window.isSecureContext || location.hostname === 'localhost');
 
@@ -18,7 +22,7 @@ function showInfo(message, ms = 4000) {
   infoTimer = setTimeout(() => { if (!netBanner.querySelector('button')) netBanner.style.display = 'none'; }, ms);
 }
 function showOffline() {
-  const ready = (() => { try { return localStorage.getItem('oefv-offline-ready'); } catch (e) { return null; } })();
+  const ready = readReady();
   showInfo(ready ? '¡Podés seguir jugando sin Internet! Tus puntajes se guardan en este dispositivo.' : '📡 Sin conexión: el juego todavía no terminó de descargarse para jugar offline.');
 }
 window.addEventListener('offline', showOffline);
@@ -31,7 +35,7 @@ if ('serviceWorker' in navigator) {
     const data = event.data || {};
     if (data.type === 'OFFLINE_READY') {
       let first = false;
-      try { first = !localStorage.getItem('oefv-offline-ready'); localStorage.setItem('oefv-offline-ready', data.version); } catch (e) { /* sin almacenamiento */ }
+      try { first = !readReady(); appStorage.setItem('oefv-offline-ready', data.version); } catch (e) { /* sin almacenamiento */ }
       if (first) showInfo('✅ Listo: ya podés jugar sin conexión en este dispositivo.', 5000);
     } else if (data.type === 'OFFLINE_FAILED') {
       console.warn(`[offline] Faltan ${data.count} archivos esenciales; se reintentará.`, data.failed);

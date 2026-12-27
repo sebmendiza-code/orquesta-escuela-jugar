@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#11132b">
+<title>Ritmo Sinfónico · Orquesta Escuela</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Luckiest+Guy&family=Nunito:wght@700;800;900&display=swap">
+<link rel="stylesheet" href="../ritmo2/sinfonico/sinfonico.css">
+<script type="importmap">{ "imports": { "@supabase/supabase-js": "https://esm.sh/@supabase/supabase-js@2" } }</script>
+</head>
+<body data-vista="catalogo">
+<div id="menu">
+  <header class="cabecera">
+    <a href="../index.html#menu">← Volver al juego</a>
+    <div class="escenario" aria-hidden="true">
+      <div class="banda">
+        <img alt="" src="../assets/mascot-penguin-percussion.webp">
+        <img alt="" src="../assets/mascot-raccoon-cello.webp">
+        <img alt="" src="../assets/director-sebastian-fox.webp">
+        <img alt="" src="../assets/mascot-rabbit-trumpet.webp">
+        <img alt="" src="../assets/mascot-deer-double-bass.webp">
+      </div>
+    </div>
+    <h1>Ritmo Sinfónico</h1>
+    <p>Tocá junto a una orquesta real</p>
+  </header>
+  <main id="catalogo"></main>
+  <footer class="pie">
+    <p>¿Sentís las notas corridas? Latencia de este celular: <strong id="latencia">0 ms</strong></p>
+    <button class="secundario" id="calibrar" type="button">Medir con 12 clics</button>
+    <p id="calTxt" role="status"></p>
+    <p><a href="../index.html#sinfonico">Ver ranking de Ritmo Sinfónico</a></p>
+    <p><a href="./creditos-musicales.html">Créditos musicales</a></p>
+    <p>Cuando el Desafío de Verano esté activo, tu mejor marca contará para el evento. El récord por obra queda en este celular.</p>
+  </footer>
+</div>
+
+<div class="capa fija" id="calibrando" role="dialog" aria-label="Medir la latencia" hidden>
+  <div class="caja">
+    <h2>Tocá con cada clic</h2>
+    <p>Tocá en cualquier parte de la pantalla, justo cuando suena. Son 12 clics.</p>
+    <button class="secundario" id="calCancelar" type="button">Cancelar</button>
+  </div>
+</div>
+
+<section id="partida" aria-label="Partida" hidden>
+  <canvas id="fondo" aria-hidden="true"></canvas>
+  <div class="luz"></div>
+  <canvas id="cv" aria-label="Cuatro carriles de notas"></canvas>
+  <div class="hud">
+    <div class="arriba">
+      <button id="pausar" type="button" aria-label="Pausar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg></button>
+      <div><p id="hudObra"></p><p id="hudAutor"></p></div>
+      <span id="resta" aria-label="Tiempo restante">1:00</span>
+    </div>
+    <div class="barra"><div id="avance"></div></div>
+    <div class="cifras">
+      <div><small>Puntos</small><strong id="puntos">0</strong><span id="mult">×1</span></div>
+      <div class="centro"><strong id="combo">0</strong><small>combo</small></div>
+      <div><small>Precisión</small><strong id="precision">—</strong></div>
+    </div>
+  </div>
+  <div id="hito" aria-hidden="true"></div>
+  <p id="seguir" hidden>Seguí las fichas</p>
+
+  <div class="capa" id="cargando" hidden>
+    <div class="caja">
+      <img class="director" alt="Sebastián, el zorro director" width="1096" height="1488" src="../assets/director-sebastian-fox.webp">
+      <h2 id="cargaTitulo" role="status">Afinando la orquesta...</h2>
+      <div class="carga" id="carga" role="progressbar" aria-labelledby="cargaTitulo" aria-valuemin="0" aria-valuemax="100"><div id="cargaBarra"></div></div>
+      <p id="cargaTexto"></p>
+      <button class="secundario" id="cancelar" type="button">Cancelar</button>
+    </div>
+  </div>
+  <div class="capa" id="pausa" role="dialog" aria-label="Pausa" hidden>
+    <div class="caja">
+      <h2>Pausa</h2>
+      <button class="principal" id="continuar" type="button">Continuar</button>
+      <button class="secundario" id="reiniciar" type="button">Empezar de nuevo</button>
+      <button class="secundario" id="salir" type="button">Volver al catálogo</button>
+    </div>
+  </div>
+  <div class="capa" id="resultados" role="dialog" aria-label="Resultados" hidden>
+    <div class="caja">
+      <p id="resObra"></p>
+      <div id="estrellas" role="img"></div>
+      <p id="resPuntos"></p>
+      <p id="resRecord"></p>
+      <p id="resOnline" role="status"></p>
+      <p id="resLogros"></p>
+      <dl class="tabla">
+        <div><dt>Precisión</dt><dd id="resPrecision"></dd></div>
+        <div><dt>Combo máximo</dt><dd id="resCombo"></dd></div>
+        <div><dt>Aciertos<small id="resDetalle"></small></dt><dd id="resAciertos"></dd></div>
+        <div><dt>Errores</dt><dd id="resErrores"></dd></div>
+      </dl>
+      <p id="resPromedio"></p>
+      <button class="principal" id="repetir" type="button">Repetir</button>
+      <button class="secundario" id="volver" type="button">Volver al catálogo</button>
+    </div>
+  </div>
+</section>
+<script type="module" src="../ritmo2/sinfonico/app.js"></script>
+</body>
+</html>

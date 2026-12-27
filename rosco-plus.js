@@ -1,10 +1,11 @@
 // Rosco Musical · motor ampliado del modo solitario (niveles, historial, preguntas audiovisuales,
 // respuestas escritas, logros y récords por nivel). Los duelos NO usan este módulo.
 import { marathonBank, normalizeAnswer } from './rosco-maraton.js';
+import { appStorage } from './app-storage.js';
 
 const LS = {
-  get(key, fallback) { try { const v = JSON.parse(localStorage.getItem(key)); return v ?? fallback; } catch (e) { return fallback; } },
-  set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch (e) { return false; } },
+  get(key, fallback) { try { const v = JSON.parse(appStorage.getItem(key)); return v ?? fallback; } catch (e) { return fallback; } },
+  set(key, value) { try { appStorage.setItem(key, JSON.stringify(value)); return true; } catch (e) { return false; } },
 };
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 const shuffle = (arr) => { const a = [...arr]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
@@ -26,8 +27,10 @@ export const LEVEL_INFO = {
 const ORDER = ['principiante', 'intermedio', 'avanzado', 'experto'];
 
 // Desafío infinito: 1 rosco Principiante, 2 Intermedio, 2 Avanzado, luego Experto y Experto +1, +2…
+// Niveles fijos (v1.2.2): arrancan en el nivel elegido y suben un escalón cada 2 roscos completados
+// («climb»): preguntas de nivel más alto, menos tiempo y mayor multiplicador. Sin tope de rondas.
 export function stageFor(levelKey, roscoNumber) {
-  if (levelKey !== 'infinito') return { level: levelKey, plus: 0 };
+  if (levelKey !== 'infinito') return { level: levelKey, plus: 0, climb: Math.floor((Math.max(1, roscoNumber) - 1) / 2) };
   const n = Math.max(1, roscoNumber);
   if (n <= 1) return { level: 'principiante', plus: 0 };
   if (n <= 3) return { level: 'intermedio', plus: 0 };
@@ -41,6 +44,7 @@ export function stageIndex(levelKey, roscoNumber) { // 0..3 = nivel, +plus
 export function stageLabel(levelKey, roscoNumber, lang) {
   const s = stageFor(levelKey, roscoNumber);
   const name = LEVEL_INFO[s.level][lang === 'en' ? 'en' : 'es'];
+  if (s.climb > 0) return `${name} ↑${s.climb}`;
   return s.plus > 0 ? `${name} +${s.plus}` : name;
 }
 export function labelForStageIndex(index, lang) {
@@ -55,6 +59,20 @@ export function stageParams(levelKey, roscoNumber) {
   const s = stageFor(levelKey, roscoNumber);
   const info = LEVEL_INFO[s.level];
   const plus = s.plus;
+  const climb = s.climb || 0;
+  if (climb > 0) {
+    // Niveles fijos en ascenso: el rango de preguntas sube (hasta Maestro), el tiempo baja y el multiplicador crece.
+    return {
+      level: s.level,
+      plus: 0,
+      climb,
+      tiers: info.tiers.map((t) => Math.min(6, t + climb)),
+      time: Math.max(9, info.time - climb * 0.75),
+      mult: Math.round(info.mult * (1 + Math.min(2, climb * 0.12)) * 100) / 100,
+      maxErrors: info.maxErrors,
+      mediaShare: Math.min(0.32, info.media + climb * 0.02),
+    };
+  }
   return {
     level: s.level,
     plus,
@@ -245,6 +263,104 @@ const PLUS_EN = [
   ['Z', 2, 'F', 'Andean panpipes made of rows of canes, also called siku.', ['Zampoña', 'Quena', 'Charango', 'Erke']],
 ];
 
+// ---------------------------------------------------------------- Ampliación del banco (v1.2.2)
+// Se agregan DESPUÉS de PLUS_* para que los ids existentes (historial) no cambien.
+const MORE_ES = [
+  ['A', 2, 'I', 'Instrumento de fuelle y teclado muy usado en el chamamé.', ['Acordeón', 'Bandoneón', 'Piano', 'Órgano']],
+  ['A', 3, 'R', 'Pieza vocal solista de una ópera, como «Nessun dorma».', ['Aria', 'Coro', 'Obertura', 'Recitativo']],
+  ['B', 2, 'C', 'Compositor alemán de nueve sinfonías que perdió la audición en su madurez.', ['Beethoven', 'Brahms', 'Bruckner', 'Haydn']],
+  ['B', 1, 'P', 'Pieza extra que el público pide con aplausos al final de un concierto.', ['Bis', 'Ensayo', 'Estreno', 'Solo']],
+  ['C', 3, 'C', 'Compositor polaco, «poeta del piano», autor de nocturnos y polonesas.', ['Chopin', 'Liszt', 'Schumann', 'Mendelssohn']],
+  ['C', 1, 'I', 'Nombre corto del violonchelo, que se toca sentado y apoyado en el piso.', ['Chelo', 'Violín', 'Arpa', 'Guitarra']],
+  ['D', 2, 'C', 'Compositor francés de «Claro de luna» y «El mar».', ['Debussy', 'Ravel', 'Satie', 'Fauré']],
+  ['D', 3, 'P', 'Horquilla metálica que da una nota fija para afinar.', ['Diapasón', 'Metrónomo', 'Atril', 'Afinador']],
+  ['E', 2, 'P', 'Primera presentación pública de una obra nueva.', ['Estreno', 'Ensayo', 'Bis', 'Intervalo']],
+  ['F', 2, 'I', 'Instrumento grave de viento-madera, de doble lengüeta y largo tubo doblado.', ['Fagot', 'Oboe', 'Flauta', 'Clarinete']],
+  ['F', 1, 'I', 'Instrumento de viento-madera que se sostiene de costado, en forma transversal.', ['Flauta', 'Oboe', 'Clarinete', 'Fagot']],
+  ['G', 3, 'P', 'Deslizamiento continuo de una nota a otra.', ['Glissando', 'Staccato', 'Trino', 'Acento']],
+  ['G', 2, 'T', 'Cantor de tango apodado «el Zorzal criollo»: Carlos ___.', ['Gardel', 'Goyeneche', 'Castillo', 'Rivero']],
+  ['H', 3, 'C', 'Compositor austríaco llamado «padre de la sinfonía».', ['Haydn', 'Mozart', 'Schubert', 'Beethoven']],
+  ['H', 4, 'C', 'Compositor alemán radicado en Londres, autor del oratorio «El Mesías».', ['Händel', 'Bach', 'Purcell', 'Telemann']],
+  ['I', 1, 'G', 'Músico que toca un instrumento.', ['Instrumentista', 'Cantante', 'Director', 'Compositor']],
+  ['I', 3, 'P', 'Tocar una obra frente al público con estilo personal.', ['Interpretar', 'Afinar', 'Copiar', 'Ensayar']],
+  ['J', 2, 'G', 'Danza tradicional española en compás ternario, típica de Aragón.', ['Jota', 'Sardana', 'Muñeira', 'Fandango']],
+  ['J', 3, 'G', 'Grupo de personas que decide el ganador de un concurso de música.', ['Jurado', 'Público', 'Elenco', 'Coro']],
+  ['K', 3, 'C', 'Compositor armenio de la «Danza del sable»: Aram ___.', ['Khachaturian', 'Prokófiev', 'Borodín', 'Glinka']],
+  ['K', 2, 'G', 'Entretenimiento de cantar sobre pistas grabadas sin voz.', ['Karaoke', 'Playback', 'Remix', 'Ensayo']],
+  ['L', 2, 'L', 'Tempo muy lento y amplio.', ['Largo', 'Presto', 'Allegro', 'Vivace']],
+  ['L', 3, 'C', 'Pianista húngaro virtuoso, autor de las Rapsodias húngaras.', ['Liszt', 'Chopin', 'Brahms', 'Bartók']],
+  ['M', 2, 'R', 'Danza cortesana en 3/4 que aparece en sinfonías de Haydn y Mozart.', ['Minué', 'Vals', 'Polca', 'Gavota']],
+  ['M', 3, 'C', 'Compositor alemán del Concierto para violín en mi menor y de la Marcha nupcial.', ['Mendelssohn', 'Schumann', 'Brahms', 'Weber']],
+  ['N', 1, 'L', 'Signo escrito en el pentagrama que representa un sonido.', ['Nota', 'Clave', 'Barra', 'Silencio']],
+  ['Ñ', 3, 'P', 'Contiene Ñ: tocar junto a un solista como apoyo, por ejemplo el piano a un cantante.', ['Acompañar', 'Dirigir', 'Afinar', 'Solfear']],
+  ['Ñ', 1, 'G', 'Contiene Ñ: chico o chica que aprende música en la orquesta infantil.', ['Niño', 'Adulto', 'Abuelo', 'Maestro']],
+  ['O', 2, 'I', 'Instrumento de viento-madera de doble lengüeta que da el «la» para afinar.', ['Oboe', 'Fagot', 'Flauta', 'Clarinete']],
+  ['O', 3, 'R', 'Obra teatral completamente cantada, con orquesta y escenografía.', ['Ópera', 'Oratorio', 'Sinfonía', 'Cantata']],
+  ['P', 3, 'T', 'Bandoneonista y compositor argentino de «Adiós Nonino»: Astor ___.', ['Piazzolla', 'Troilo', 'Pugliese', 'Salgán']],
+  ['P', 2, 'L', 'Signo que, a la derecha de una nota, le suma la mitad de su duración.', ['Puntillo', 'Ligadura', 'Plica', 'Calderón']],
+  ['R', 3, 'R', 'Forma con un estribillo que vuelve entre episodios: A-B-A-C-A.', ['Rondó', 'Sonata', 'Fuga', 'Canon']],
+  ['R', 3, 'C', 'Compositor francés del «Bolero»: Maurice ___.', ['Ravel', 'Debussy', 'Satie', 'Fauré']],
+  ['S', 2, 'G', 'Músico que toca o canta una parte destacada frente a la orquesta.', ['Solista', 'Director', 'Copista', 'Acomodador']],
+  ['S', 3, 'C', 'Compositor austríaco de más de 600 canciones y de la Sinfonía «Inconclusa».', ['Schubert', 'Schumann', 'Mozart', 'Haydn']],
+  ['T', 3, 'P', 'Adorno que alterna rápidamente una nota con su vecina superior.', ['Trino', 'Trémolo', 'Vibrato', 'Mordente']],
+  ['T', 2, 'O', 'Conjunto de tres músicos.', ['Trío', 'Dúo', 'Cuarteto', 'Quinteto']],
+  ['U', 2, 'I', 'Contiene U: instrumento renacentista de cuerdas pulsadas con caja en forma de pera.', ['Laúd', 'Arpa', 'Cítara', 'Lira']],
+  ['U', 2, 'L', 'Contiene U: punto a la derecha de una nota que aumenta la mitad de su valor.', ['Puntillo', 'Plica', 'Calderón', 'Barra']],
+  ['V', 2, 'I', 'Instrumento de cuerda frotada algo más grande y grave que el violín.', ['Viola', 'Violonchelo', 'Contrabajo', 'Arpa']],
+  ['V', 2, 'C', 'Compositor italiano barroco de «Las cuatro estaciones».', ['Vivaldi', 'Corelli', 'Albinoni', 'Scarlatti']],
+  ['W', 3, 'C', 'Compositor alemán de la tetralogía «El anillo del nibelungo».', ['Wagner', 'Weber', 'Brahms', 'Strauss']],
+  ['X', 2, 'G', 'Contiene X: resultado de un concierto bien preparado y muy aplaudido.', ['Éxito', 'Fracaso', 'Ensayo', 'Silencio']],
+  ['Y', 2, 'C', 'Contiene Y: compositor austríaco llamado «padre de la sinfonía».', ['Haydn', 'Mozart', 'Schubert', 'Brahms']],
+  ['Z', 3, 'F', 'Golpeteo rápido de los pies que caracteriza al malambo.', ['Zapateo', 'Zarandeo', 'Giro', 'Paso']],
+];
+const MORE_EN = [
+  ['A', 2, 'R', 'Solo song in an opera, like “Nessun dorma”.', ['Aria', 'Chorus', 'Overture', 'Recitative']],
+  ['A', 2, 'I', 'Bellows instrument with a keyboard, central to chamamé.', ['Accordion', 'Bandoneon', 'Piano', 'Organ']],
+  ['B', 2, 'C', 'German composer of nine symphonies who lost his hearing.', ['Beethoven', 'Brahms', 'Bruckner', 'Haydn']],
+  ['B', 2, 'I', 'Low double-reed woodwind with a long folded tube.', ['Bassoon', 'Oboe', 'Flute', 'Clarinet']],
+  ['C', 3, 'C', 'Polish “poet of the piano”, composer of nocturnes and polonaises.', ['Chopin', 'Liszt', 'Schumann', 'Mendelssohn']],
+  ['C', 1, 'I', 'Large bowed string instrument played seated, between the viola and the double bass.', ['Cello', 'Violin', 'Harp', 'Guitar']],
+  ['D', 2, 'C', 'French composer of “Clair de lune” and La Mer.', ['Debussy', 'Ravel', 'Satie', 'Fauré']],
+  ['D', 1, 'I', 'Percussion instrument with a skin that you hit with sticks.', ['Drum', 'Flute', 'Harp', 'Violin']],
+  ['E', 3, 'R', 'Extra piece played after a concert because the audience asks for more.', ['Encore', 'Overture', 'Prelude', 'Finale']],
+  ['F', 2, 'I', 'Coiled brass instrument with a wide bell, played with a hand inside it: the ___ horn.', ['French', 'English', 'Tenor', 'Alto']],
+  ['F', 3, 'R', 'Last movement or closing section of a large work.', ['Finale', 'Prelude', 'Overture', 'Interlude']],
+  ['G', 3, 'P', 'Continuous slide from one pitch to another.', ['Glissando', 'Staccato', 'Trill', 'Accent']],
+  ['G', 2, 'T', 'Tango singer nicknamed “the Creole Thrush”: Carlos ___.', ['Gardel', 'Goyeneche', 'Castillo', 'Rivero']],
+  ['H', 3, 'C', 'Austrian composer called the “father of the symphony”.', ['Haydn', 'Mozart', 'Schubert', 'Beethoven']],
+  ['H', 4, 'C', 'German-born composer who settled in London and wrote Messiah.', ['Handel', 'Bach', 'Purcell', 'Telemann']],
+  ['I', 1, 'G', 'Person who plays a musical instrument.', ['Instrumentalist', 'Singer', 'Conductor', 'Composer']],
+  ['J', 2, 'G', 'Lively Spanish folk dance in triple time from Aragon.', ['Jota', 'Sardana', 'Muñeira', 'Fandango']],
+  ['J', 3, 'G', 'Group that decides the winner of a music competition.', ['Jury', 'Audience', 'Cast', 'Choir']],
+  ['K', 3, 'C', 'Armenian composer of the “Sabre Dance”: Aram ___.', ['Khachaturian', 'Prokofiev', 'Borodin', 'Glinka']],
+  ['K', 2, 'L', 'The home note and scale of a piece, such as C major.', ['Key', 'Clef', 'Bar', 'Beat']],
+  ['L', 2, 'L', 'Very slow, broad tempo.', ['Largo', 'Presto', 'Allegro', 'Vivace']],
+  ['L', 3, 'C', 'Hungarian piano virtuoso, composer of the Hungarian Rhapsodies.', ['Liszt', 'Chopin', 'Brahms', 'Bartók']],
+  ['M', 2, 'R', 'Courtly dance in 3/4 found in symphonies by Haydn and Mozart.', ['Minuet', 'Waltz', 'Polka', 'Gavotte']],
+  ['M', 3, 'C', 'German composer of the Violin Concerto in E minor and the Wedding March.', ['Mendelssohn', 'Schumann', 'Brahms', 'Weber']],
+  ['N', 1, 'L', 'Written sign that represents a musical sound.', ['Note', 'Clef', 'Bar', 'Rest']],
+  ['O', 2, 'I', 'Double-reed woodwind that gives the A for the orchestra to tune.', ['Oboe', 'Bassoon', 'Flute', 'Clarinet']],
+  ['O', 3, 'R', 'Staged work sung throughout, with orchestra and scenery.', ['Opera', 'Oratorio', 'Symphony', 'Cantata']],
+  ['P', 3, 'T', 'Argentine bandoneonist and composer of “Adiós Nonino”: Astor ___.', ['Piazzolla', 'Troilo', 'Pugliese', 'Salgán']],
+  ['P', 2, 'I', 'Keyboard instrument whose felt hammers strike the strings.', ['Piano', 'Organ', 'Harpsichord', 'Celesta']],
+  ['R', 3, 'R', 'Form in which a refrain returns between episodes: A-B-A-C-A.', ['Rondo', 'Sonata', 'Fugue', 'Canon']],
+  ['R', 3, 'C', 'French composer of Boléro: Maurice ___.', ['Ravel', 'Debussy', 'Satie', 'Fauré']],
+  ['S', 2, 'G', 'Musician who plays a featured part in front of the orchestra.', ['Soloist', 'Conductor', 'Copyist', 'Usher']],
+  ['S', 3, 'C', 'Austrian composer of over 600 songs and the “Unfinished” Symphony.', ['Schubert', 'Schumann', 'Mozart', 'Haydn']],
+  ['T', 3, 'P', 'Ornament that rapidly alternates a note with the one above it.', ['Trill', 'Tremolo', 'Vibrato', 'Mordent']],
+  ['T', 2, 'O', 'Group of three musicians.', ['Trio', 'Duo', 'Quartet', 'Quintet']],
+  ['T', 3, 'C', 'Russian composer of Swan Lake: Pyotr Ilyich ___.', ['Tchaikovsky', 'Rachmaninoff', 'Prokofiev', 'Borodin']],
+  ['U', 2, 'I', 'Small four-string instrument from Hawaii.', ['Ukulele', 'Banjo', 'Mandolin', 'Charango']],
+  ['V', 2, 'I', 'Bowed string instrument slightly larger and lower than the violin.', ['Viola', 'Cello', 'Double bass', 'Harp']],
+  ['V', 2, 'C', 'Italian Baroque composer of The Four Seasons.', ['Vivaldi', 'Corelli', 'Albinoni', 'Scarlatti']],
+  ['W', 3, 'C', 'German composer of the Ring cycle.', ['Wagner', 'Weber', 'Brahms', 'Strauss']],
+  ['W', 1, 'I', 'Instrument family that includes the flute, oboe and clarinet.', ['Woodwind', 'Brass', 'Percussion', 'Strings']],
+  ['X', 3, 'I', 'Contains X: single-reed instrument invented by Adolphe Sax.', ['Saxophone', 'Clarinet', 'Trumpet', 'Flute']],
+  ['Y', 2, 'C', 'Contains Y: Austrian composer called the “father of the symphony”.', ['Haydn', 'Mozart', 'Schubert', 'Brahms']],
+  ['Y', 3, 'C', 'Contains Y: Russian composer of Swan Lake.', ['Tchaikovsky', 'Rachmaninoff', 'Prokofiev', 'Borodin']],
+  ['Z', 3, 'F', 'Fast foot-stamping that defines the malambo dance.', ['Zapateo', 'Zarandeo', 'Spin', 'Step']],
+];
+
 // ---------------------------------------------------------------- Preguntas audiovisuales
 // Todo es local: imágenes y muestras del proyecto (precargadas por el service worker) y sonidos
 // sintetizados con Web Audio. Si un recurso no está listo, la pregunta se reemplaza por otra.
@@ -397,7 +513,7 @@ export function fullBank(lang, esBase, enBase) {
   const prompts = new Set(base.map((q) => normalizeAnswer(q.prompt)));
   const problems = [];
   const plus = [];
-  (lang === 'en' ? PLUS_EN : PLUS_ES).forEach(([letter, tier, theme, prompt, options, explain], i) => {
+  (lang === 'en' ? [...PLUS_EN, ...MORE_EN] : [...PLUS_ES, ...MORE_ES]).forEach(([letter, tier, theme, prompt, options, explain], i) => {
     const contains = /^(Contiene|Contains) [A-ZÑ]:/.test(prompt);
     const L = normalizeAnswer(letter);
     const ans = normalizeAnswer(options[0]);

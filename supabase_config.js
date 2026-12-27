@@ -1,18 +1,16 @@
-// Configuración pública de Supabase para el cliente del navegador.
-// Pegá acá la Project URL y la publishable key de Supabase (no la service_role).
-// Estos valores son públicos; la seguridad real depende de RLS y permisos de la base.
+// Configuración de la versión pública. Todos los valores son públicos.
 export const SUPABASE_URL = 'https://ndceifdvswkazilubiph.supabase.co';
 export const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_IoJNt0jKzqXCmO41LNEQvg_VXo-BxAq';
-
-// Defaults asumidos para public.players; ajustar solo si el esquema creado usa otros nombres.
-export const SUPABASE_PLAYERS_TABLE = 'players';
-export const SUPABASE_PLAYER_ID_COLUMN = 'id';
-export const SUPABASE_PLAYER_NAME_COLUMN = 'name';
-export const SUPABASE_PLAYER_AVATAR_COLUMN = 'avatar';
-
-// El perfil local del juego limita el índice seleccionable a 0..6.
-export const SUPABASE_MAX_AVATAR_INDEX = 6;
-
-// Habilitado solo para la vista previa de desarrollo; el preflight bloquea la prueba
-// mientras falten credenciales válidas y también requiere confirmar que sea staging.
+export const SCORE_BACKEND = 'supabase';
+export const SUPABASE_PRODUCTION_ENABLED = true;
+export const SUPABASE_CAPRICHO_ROCK_PRODUCTION_READY = true;
+export const SUPABASE_PRODUCTION_REF = 'ndceifdvswkazilubiph';
+export const SUPABASE_PRODUCTION_HOSTS = ["sebmendiza-code.github.io"];
+// Sin proyecto de pruebas en la versión pública.
 export const SUPABASE_DEV_TEST_ENABLED = false;
+export const SUPABASE_TEST_URL = '';
+export const SUPABASE_TEST_PUBLISHABLE_KEY = '';
+export const SUPABASE_TEST_PROJECT_VERIFIED = false;
+export const SUPABASE_TEST_ALLOWED_HOSTS = [];
+export const SUPABASE_TEST_ALLOWED_PATH_PREFIXES = [];
+export const SCORE_MIGRATION_STARTED = true;

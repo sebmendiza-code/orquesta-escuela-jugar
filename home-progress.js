@@ -3,9 +3,11 @@
 // La experiencia (XP) = puntos acumulados de siempre ('oefv-total') + XP adicional ('oefv-bonus-xp').
 // La XP adicional (desafío diario y rachas) NUNCA se envía al ranking.
 
+import { appStorage } from './app-storage.js';
+
 const LS = {
-  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* almacenamiento lleno o bloqueado */ } },
+  get(k, d) { try { const v = appStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { appStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* almacenamiento lleno o bloqueado */ } },
 };
 
 // ---------------------------------------------------------------- Niveles
@@ -103,12 +105,12 @@ export function nextStreakMilestone(current) { return STREAK_MILESTONES.find((m)
 export const DAILY_POOL = [
   { id: 'escape-8', game: 'escape-salieri', icon: '🦊', xp: 300, es: 'Llegá a la fase 8 de Escape de Salieri', en: 'Reach phase 8 in Salieri Escape', check: (r) => r.phase >= 8 },
   { id: 'rosco-15', game: 'rosco', icon: '🔤', xp: 300, es: 'Respondé bien 15 preguntas en una partida del Rosco Musical', en: 'Answer 15 questions right in one Rosco Musical game', check: (r) => r.correct >= 15 },
-  { id: 'ritmo-20', game: 'ritmo', icon: '🥁', xp: 250, es: 'Encadená 20 notas seguidas sin errores en Seguir el Ritmo', en: 'Hit 20 notes in a row without mistakes in Follow the Rhythm', check: (r) => r.maxCombo >= 20 },
+  { id: 'ritmo-20', game: 'ritmo', icon: '🥁', xp: 250, es: 'Encadená 20 notas seguidas sin errores en Ritmo Sinfónico', en: 'Hit 20 notes in a row without mistakes in Symphonic Rhythm', check: (r) => r.maxCombo >= 20 },
   { id: 'dirigir-100', game: 'dirigir', icon: '🎼', xp: 250, es: 'Superá una ronda de Dirigir con 100 puntos o más', en: 'Pass a Conducting round with 100 points or more', check: (r) => r.score >= 100 },
   { id: 'sinfonico-fin', game: 'sinfonico', icon: '🎻', xp: 200, es: 'Completá un Desafío Sinfónico', en: 'Complete a Symphonic Challenge', check: (r) => r.finished },
   { id: 'escape-5', game: 'escape-salieri', icon: '🦊', xp: 200, es: 'Llegá a la fase 5 de Escape de Salieri', en: 'Reach phase 5 in Salieri Escape', check: (r) => r.phase >= 5 },
   { id: 'rosco-pasar', game: 'rosco', icon: '🔤', xp: 250, es: 'Superá un rosco completo', en: 'Pass a full wheel', check: (r) => r.roscos >= 1 },
-  { id: 'ritmo-30', game: 'ritmo', icon: '🥁', xp: 350, es: 'Encadená 30 notas seguidas en Seguir el Ritmo', en: 'Hit 30 notes in a row in Follow the Rhythm', check: (r) => r.maxCombo >= 30 },
+  { id: 'ritmo-30', game: 'ritmo', icon: '🥁', xp: 350, es: 'Encadená 30 notas seguidas en Ritmo Sinfónico', en: 'Hit 30 notes in a row in Symphonic Rhythm', check: (r) => r.maxCombo >= 30 },
   { id: 'dirigir-200', game: 'dirigir', icon: '🎼', xp: 300, es: 'Conseguí 200 puntos en Dirigir', en: 'Score 200 points in Conducting', check: (r) => r.score >= 200 },
   { id: 'sinfonico-8', game: 'sinfonico', icon: '🎻', xp: 300, es: 'Acertá 8 preguntas en un Desafío Sinfónico', en: 'Get 8 answers right in a Symphonic Challenge', check: (r) => r.correct >= 8 },
 ];

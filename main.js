@@ -1,6 +1,8 @@
 import { INSTANT_DB_APP_ID } from './instant_db_config.js';
 import { SalieriEscapeGame } from './salieri-escape.js';
 import { createSyncQueue, kvSet } from './sync-queue.js';
+import { appStorage, RUNTIME, IS_TEST_ENV, IS_DEV_ENV, IS_PRODUCTION, USES_SUPABASE, LOCAL_PREFIX, isInstantAppIdBlocked } from './app-storage.js';
+import { RANKED_GAMES, GENERAL_GAMES, SINFONICO_KEY, bestPerPlayer, generalBoard, mergeBestMax, serverBestsFor, playerKeyOf } from './leaderboard.js';
 import { openTuner, openMetronome, openSponsors, maybeShowSponsorIntro, setMusicToolHooks } from './music-tools.js';
 import { t, getLang, setLang, onLangChange, SLOGAN_EN } from './i18n.js';
 import { createConductingSchool } from './conducting-school.js';
@@ -25,14 +27,14 @@ const LOCAL_PROGRESS_SNAPSHOT_KEY = 'oefv-progress-snapshot-v1';
 // ---------- Lectura segura del almacenamiento local ----------
 // Acceso protegido: algunos WebView bloquean localStorage y lanzan excepciones.
 function storageGet(key) {
-  try { return localStorage.getItem(key); } catch (error) {
+  try { return appStorage.getItem(key); } catch (error) {
     console.warn(`[guardado] No se pudo leer "${key}".`, error);
     return null;
   }
 }
 let lastStorageWriteFailureAt = 0;
 function storageSet(key, value) {
-  try { localStorage.setItem(key, value); return true; } catch (error) {
+  try { appStorage.setItem(key, value); return true; } catch (error) {
     console.warn(`[guardado] No se pudo escribir "${key}".`, error);
     lastStorageWriteFailureAt = Date.now();
     notifyStorageWriteFailure();
@@ -204,14 +206,53 @@ window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', resize);
 resize();
 
-function loadImg(name, extension = 'webp') {
+// Cola de imágenes: pedir todas juntas al arrancar hacía que el servidor rechazara algunas (503).
+// Se descargan de a pocas y primero van las de la portada, el menú y los avatares.
+const IMG_MAX = 4;
+const IMG_FIRST = /^(1000754652|1000754655-2|bg-orquesta-escuela|director-sebastian-fox|av-)/;
+const imgQueue = [];
+let imgActive = 0;
+function queueImg(img, src, first = false) {
+  imgQueue[first ? 'unshift' : 'push']([img, src]);
+  queueMicrotask(pumpImgs); // espera a que se anoten todas, para respetar la prioridad
+}
+function pumpImgs() {
+  while (imgActive < IMG_MAX && imgQueue.length) {
+    const [img, src] = imgQueue.shift();
+    let open = true;
+    const done = () => {
+      if (!open) return;
+      open = false;
+      clearTimeout(limit);
+      img.removeEventListener('load', done);
+      img.removeEventListener('error', done);
+      imgActive -= 1;
+      pumpImgs();
+    };
+    const limit = setTimeout(done, 15000); // una descarga trabada no frena a las demás
+    imgActive += 1;
+    img.addEventListener('load', done);
+    img.addEventListener('error', done);
+    img.src = src;
+  }
+}
+function loadImg(name, extension = 'webp', retry = true) {
   const img = new Image();
   img.crossOrigin = 'anonymous';
-  img.src = `assets/${name}.${extension}`;
+  const src = `assets/${name}.${extension}`;
+  // El servidor puede rechazar un pedido de forma pasajera (429/503): hasta 3 reintentos con espera creciente.
+  let retries = 0;
+  if (retry) img.addEventListener('error', () => {
+    if (retries >= 3) return;
+    const wait = 1000 * 2 ** retries + Math.random() * 500;
+    retries += 1;
+    setTimeout(() => queueImg(img, `${src}?retry=${retries}`, IMG_FIRST.test(name)), wait);
+  });
+  queueImg(img, src, IMG_FIRST.test(name));
   return img;
 }
 function loadChromaKeySprite(name) {
-  const source = loadImg(name);
+  const source = loadImg(name, 'webp', false); // tiene su propio reintento, más abajo
   const sprite = new Image();
   source.addEventListener('load', () => {
     try {
@@ -247,7 +288,7 @@ function loadChromaKeySprite(name) {
   source.addEventListener('error', () => {
     if (retries < 3) {
       retries += 1;
-      setTimeout(() => { source.src = `assets/${name}.webp?retry=${retries}`; }, 600 * retries);
+      setTimeout(() => queueImg(source, `assets/${name}.webp?retry=${retries}`), 600 * retries);
     } else {
       console.warn(`No se pudo cargar assets/${name}.webp; Salieri usará otra pose disponible.`);
     }
@@ -338,6 +379,13 @@ const MENU_MASCOTS = [
   loadImg('mascot-rabbit-trumpet'),
   loadImg('mascot-raccoon-cello'),
   loadImg('mascot-deer-double-bass'),
+];
+// Desafío de Verano 2027: ilustración y premios de la tarjeta principal.
+const SUMMER_ART = loadImg('evento-verano-escenario');
+const SUMMER_PRIZES = [
+  { img: loadImg('evento-premio-remera'), place: ['1.er puesto', '1st place'], name: ['Remera oficial', 'Official T-shirt'], color: '#FFD52B' },
+  { img: loadImg('evento-premio-taza'), place: ['2.º puesto', '2nd place'], name: ['Taza oficial', 'Official mug'], color: '#DCE7F2' },
+  { img: loadImg('evento-premio-llavero'), place: ['3.er puesto', '3rd place'], name: ['Llavero oficial', 'Official keychain'], color: '#E59B65' },
 ];
 const STAGES = [
   { name: 'Teatro Colón', city: 'Buenos Aires', img: loadImg('bg-colon') },
@@ -532,6 +580,9 @@ escapeMusic.volume = Math.max(0, Math.min(1, 0.3));
 const escapeJumpSound = new Audio('assets/audio/escape-jump-swish.mp3');
 const escapeSalieriSound = new Audio('assets/audio/escape-salieri-trick.mp3');
 let muted = false;
+// Ritmo Sinfónico es otra página: lee acá si el jugador apagó el sonido.
+function rememberSound() { try { sessionStorage.setItem('oefv-muted', muted ? '1' : '0'); } catch (e) { /* sin almacenamiento */ } }
+rememberSound();
 let actx = null;
 let portraitLockRequested = false;
 
@@ -551,10 +602,19 @@ function isSalieriScene() {
   return runnerLayout && (scene === 'salieri-runner' || scene === 'salieri-ranking');
 }
 
+// Tres copias por efecto que se reutilizan: en partidas largas no se acumulan reproductores de audio.
+const escapeEffectVoices = new Map();
 function playEscapeEffect(source) {
   if (muted || !source) return;
-  const sound = source.cloneNode();
+  let voices = escapeEffectVoices.get(source);
+  if (!voices) {
+    voices = [source.cloneNode(), source.cloneNode(), source.cloneNode()];
+    escapeEffectVoices.set(source, voices);
+  }
+  const sound = voices.shift();
+  voices.push(sound);
   sound.volume = Math.max(0, Math.min(1, source.volume || 1));
+  sound.currentTime = 0;
   sound.play().catch(() => {});
 }
 
@@ -688,8 +748,18 @@ let rankingCacheTimer = 0;
 function saveRankingCache() {
   clearTimeout(rankingCacheTimer);
   rankingCacheTimer = setTimeout(() => {
-    const rows = ranking.map((r) => ({ id: r.id, name: r.name, game: r.game, score: Number(r.score), avatar: r.avatar || 0, timestamp: r.timestamp }));
-    try { localStorage.setItem(RANKING_CACHE_KEY, JSON.stringify({ savedAt: rankingSavedAt, rows })); } catch (e) { /* caché opcional */ }
+    // v1.2: la caché guarda la MEJOR fila de cada jugador por minijuego (con playerId), no las 300
+    // filas más altas mezcladas: antes los minijuegos de puntajes bajos quedaban fuera y "desaparecían".
+    const keep = new Map();
+    const games = new Set(ranking.map((r) => r.game));
+    games.forEach((g) => bestPerPlayer(ranking, g).slice(0, 200).forEach((e) => {
+      const row = ranking.find((r) => r.game === g && playerKeyOf(r) === e.key && Number(r.score) === e.score);
+      if (row) keep.set(row.id || `${g}|${e.key}`, row);
+    }));
+    ranking.filter((r) => r.playerId === localPlayerId).forEach((r) => keep.set(r.id || `${r.game}|me|${r.score}`, r));
+    const rows = [...keep.values()].map((r) => ({ id: r.id, name: r.name, game: r.game, score: Number(r.score), avatar: r.avatar || 0, timestamp: r.timestamp, playerId: r.playerId || null }));
+    if (!rows.length) return; // nunca se reemplaza una caché con datos por una vacía
+    try { appStorage.setItem(RANKING_CACHE_KEY, JSON.stringify({ version: 2, savedAt: rankingSavedAt, rows })); } catch (e) { /* caché opcional */ }
   }, 1500);
 }
 
@@ -698,11 +768,14 @@ let rawServerScores = null;
 // (InstantDB los muestra de forma optimista antes de guardarlos).
 function applyServerRanking() {
   if (!rawServerScores) return;
-  ranking = rawServerScores
+  const next = rawServerScores
     .filter((entry) => entry && typeof entry.name === 'string' && !containsProfanity(entry.name) && Number.isFinite(Number(entry.score))
       && !(syncQueue && syncQueue.isUnconfirmed(entry.id)))
-    .sort((a, b) => Number(b.score) - Number(a.score))
-    .slice(0, 300);
+    .sort((a, b) => Number(b.score) - Number(a.score));
+  // Una respuesta vacía (reconexión, error transitorio) no borra un ranking que ya tenía datos.
+  if (!next.length && ranking.length) return;
+  ranking = next;
+  adoptServerBests();
   if (syncQueue?.state().reachable) {
     rankingLive = true;
     rankingSavedAt = Date.now();
@@ -711,10 +784,13 @@ function applyServerRanking() {
 }
 
 function initInstantDb() {
+  if (IS_TEST_ENV) return; // Etapa 3.2b: en TEST nunca se conecta a InstantDB real (ni ranking ni salas)
+  if (isInstantAppIdBlocked(INSTANT_DB_APP_ID)) return; // Etapa DEV-0: en el Remix DEV InstantDB queda bloqueado
   if (!instantDbInit || !INSTANT_DB_APP_ID || db) return;
   try {
     db = instantDbInit({ appId: INSTANT_DB_APP_ID });
-    db.subscribeQuery({ scores: {} }, (res) => {
+    // En la versión pública el ranking viene de Supabase: InstantDB queda solo para las salas de duelos.
+    if (!USES_SUPABASE) db.subscribeQuery({ scores: {} }, (res) => {
       if (res && res.data && res.data.scores) {
         rawServerScores = res.data.scores;
         applyServerRanking();
@@ -730,6 +806,8 @@ function initInstantDb() {
 // el juego sigue offline y se reintenta al recuperar Internet.
 let instantDbLoading = false;
 function loadInstantDb() {
+  if (IS_TEST_ENV) return; // Etapa 3.2b: en TEST no se carga InstantDB
+  if (isInstantAppIdBlocked(INSTANT_DB_APP_ID)) return; // Etapa DEV-0: ni siquiera se descarga la librería
   if (db || instantDbLoading) return;
   instantDbLoading = true;
   try {
@@ -777,8 +855,41 @@ function updateConnectionPill() {
 }
 setInterval(() => { try { updateConnectionPill(); } catch (e) { /* escena aún no definida */ } }, 400);
 
+// Etapa DEV-0: etiqueta visible en el menú para no confundir el Remix DEV con la copia ESTABLE.
+if (IS_DEV_ENV) {
+  const devBadge = document.createElement('div');
+  // Etapa 3.3: la etiqueta indica si el modo Supabase TEST quedó activo o bloqueado por algún candado.
+  devBadge.textContent = IS_TEST_ENV && RUNTIME.scores === 'supabase-test' ? 'DEV · Supabase TEST'
+    : RUNTIME.requested === 'supabase-test' ? 'DEV · TEST bloqueado · sin InstantDB' : 'DEV · sin InstantDB';
+  devBadge.setAttribute('aria-label', 'Copia de desarrollo');
+  devBadge.style.cssText = 'position:fixed;left:max(6px,env(safe-area-inset-left));top:max(22px,calc(env(safe-area-inset-top) + 20px));z-index:12;display:none;padding:2px 8px;border-radius:8px;background:#ffcc00;color:#2a1a00;border:2px solid #7a4b00;font:900 11px Nunito,sans-serif;letter-spacing:.5px;pointer-events:none;box-shadow:0 2px 6px #0006;';
+  document.body.appendChild(devBadge);
+  setInterval(() => { try { devBadge.style.display = scene === 'menu' ? 'block' : 'none'; } catch (e) { /* escena aún no definida */ } }, 400);
+}
+
+// ---------- Etapa 3.2 · Backend de puntuaciones (los duelos siguen siempre en InstantDB) ----------
+// Con la configuración predeterminada es 'instantdb' y todo funciona como antes. El transporte de
+// Supabase TEST solo se carga si el selector cumple todos sus candados.
+// Etapa 3.2b: decisión final de app-storage.js (selector + barrera de aislamiento). En modo normal es InstantDB.
+const SCORE_BACKEND_INFO = RUNTIME;
+if (IS_TEST_ENV) console.info('[TEST] Espacio de almacenamiento aislado:', RUNTIME.namespace, '· aislado:', RUNTIME.isolated, '· duelos deshabilitados');
+if (SCORE_BACKEND_INFO.requested !== 'instantdb') console.info('[puntuaciones] backend:', SCORE_BACKEND_INFO.scores, SCORE_BACKEND_INFO.reasons);
+let scoreTransport = null;
+let testFeatures = null; // Etapa 3.3: ranking, perfil y vínculo histórico de Supabase TEST
+if (IS_PRODUCTION || SCORE_BACKEND_INFO.scores === 'supabase-test') {
+  import('./supabase-sync-transport.js')
+    .then((mod) => { scoreTransport = mod.createSupabaseTransport({ clientVersion: IS_PRODUCTION ? 'oefv-web' : 'oefv-web-dev-test' }); syncQueue?.checkNow(); })
+    .catch((e) => console.warn('[puntuaciones] No se pudo cargar el transporte TEST; los resultados quedan guardados.', e));
+  import('./supabase-test-features.js')
+    .then((mod) => { testFeatures = mod; refreshTestRanking(true); })
+    .catch((e) => console.warn('[TEST] No se pudieron cargar las funciones de ranking TEST.', e));
+}
 const syncQueue = createSyncQueue({
   getDb: () => db,
+  backend: SCORE_BACKEND_INFO.scores,
+  adoptLegacy: IS_PRODUCTION,
+  getTransport: () => scoreTransport,
+  getIdentity: async () => (scoreTransport ? scoreTransport.identity() : null),
   onChange: (s, event) => {
     if (event === 'offline') { rankingLive = false; connectionToastShow('¡Podés seguir jugando sin Internet!'); }
     else if (event === 'online') connectionToastShow(s.unsynced ? '¡Conexión recuperada! Sincronizando tus avances.' : '🟢 ONLINE');
@@ -787,8 +898,174 @@ const syncQueue = createSyncQueue({
     else if (event === 'queued' && !s.reachable) connectionToastShow('¡Tus puntajes se guardaron en este dispositivo!');
     if (!s.reachable) rankingLive = false;
     else if (event === 'online' || event === 'sync-done' || event === 'sync-partial' || event === 'state') applyServerRanking();
+    if (s.reachable && testFeatures) refreshTestRanking(event === 'online' || event === 'sync-done');
   },
 });
+
+// ---------- Etapa 3.3 · Supabase TEST: ranking histórico + nuevo, perfil y vínculo (solo Remix DEV) ----------
+// Etapa 3.3e · P1: solo se consulta con conexión y la app visible; 1 reintento ante fallas de red;
+// ante cualquier falla se conserva el último ranking válido (nunca se vacía ni se reemplaza con datos parciales).
+let testRankingBusy = false;
+let testRankingAt = 0;
+let testRankingPending = false; // quedó una actualización pedida mientras no se podía consultar
+const TEST_RANKING_RETRY_MS = 2500;
+const TEST_PROFILE_PUSHED_KEY = 'oefv-test-profile-pushed';
+const isTransientNetError = (e) => /failed to fetch|networkerror|load failed|network request failed|err_network|timed? ?out/i.test(String(e?.message || e || ''));
+function testRankingAllowed() {
+  const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
+  const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+  return visible && online;
+}
+// ---------- Desafío de Verano 2027 (solo DEV + Supabase TEST) ----------
+// El total y el orden los calcula el servidor con las partidas del evento. Nunca se mezcla con `best` ni con el
+// ranking histórico, y se actualiza junto con él (al sincronizar una partida, al volver a la app y cada minuto).
+const SUMMER_EVENT_ID = 'verano-2027';
+let summerEvent = null;
+let summerEventBusy = false;
+let summerEventWarned = false;
+async function refreshSummerEvent() {
+  if (!testFeatures || summerEventBusy) return;
+  summerEventBusy = true;
+  try {
+    const event = await testFeatures.fetchEvent(SUMMER_EVENT_ID);
+    if (event) {
+      event.rows = event.rows.filter((r) => r.mine || !containsProfanity(r.name))
+        .map((r) => ({ ...r, key: r.mine ? myPlayerKey() : `sb:${r.playerKey}` }));
+    }
+    summerEvent = event;
+  } catch (e) { // se conserva lo último leído
+    if (!summerEventWarned) console.info('[TEST] Evento de verano no disponible (¿falta ejecutar 07_evento_verano.sql?):', e?.message || e);
+    summerEventWarned = true;
+  } finally {
+    summerEventBusy = false;
+  }
+}
+// ---------- Ranking de Ritmo Sinfónico (solo DEV + Supabase TEST) ----------
+// Separado del Ritmo clásico: no se mezcla con `best`. Sus mejores marcas v3 también suman en el general.
+const SINFONICO_BOARD_ID = SINFONICO_KEY;
+const SINFONICO_WORKS = { badinerie: 'Badinerie', 'danza-hungara-5': 'Danza húngara n.º 5', primavera: 'La primavera', 'oda-alegria': 'Oda a la Alegría', 'capricho-5': 'Capricho n.º 5', 'capricho-rock': 'Capricho n.º 5 — Rock (Agitato)' };
+const SINFONICO_LEVELS = { facil: 'Fácil', medio: 'Medio', dificil: 'Difícil', virtuoso: 'Virtuoso' };
+let sinfonicoBoard = null;
+let sinfonicoBusy = false;
+let sinfonicoMissing = false; // sin el SQL 08 no se vuelve a consultar hasta recargar
+async function refreshSinfonicoBoard() {
+  if (!testFeatures || sinfonicoBusy || sinfonicoMissing) return;
+  sinfonicoBusy = true;
+  try {
+    const board = await testFeatures.fetchSinfonicoBoard();
+    if (!board) { sinfonicoMissing = true; console.info('[TEST] Ranking de Ritmo Sinfónico no instalado (08_ritmo_sinfonico.sql).'); return; }
+    board.rows = board.rows.filter((r) => r.mine || !containsProfanity(r.name))
+      .map((r) => ({ ...r, key: r.mine ? myPlayerKey() : `sb:${r.playerKey}` }));
+    sinfonicoBoard = board;
+  } catch (e) { /* se conserva lo último leído */ } finally { sinfonicoBusy = false; }
+}
+function summerEventDay(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+// Cierre oficial: 31/01/2027 23:59:59 de Argentina (en el servidor el cierre es excluido: 01/02 a las 00:00).
+const SUMMER_OFFICIAL_END = Date.UTC(2027, 1, 1, 3);
+const argentinaTime = new Intl.DateTimeFormat('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+function openSummerRanking() { rankingTab = SUMMER_EVENT_ID; currentNavItem = 3; scene = 'ranking'; }
+
+async function refreshTestRanking(force) {
+  if (!testFeatures) return;
+  if (!testRankingAllowed()) { testRankingPending = true; return; } // se hace al volver la red o el primer plano
+  if (testRankingBusy) { if (force) testRankingPending = true; return; } // nunca dos consultas a la vez
+  if (!force && Date.now() - testRankingAt < 20000) return;
+  testRankingBusy = true;
+  testRankingPending = false;
+  refreshSummerEvent();
+  refreshSinfonicoBoard();
+  try {
+    let result;
+    try {
+      result = await testFeatures.fetchRankingRows({ localPlayerId });
+    } catch (e) {
+      if (!isTransientNetError(e)) throw e;
+      await new Promise((resolve) => setTimeout(resolve, TEST_RANKING_RETRY_MS));
+      if (!testRankingAllowed()) { testRankingPending = true; throw e; }
+      result = await testFeatures.fetchRankingRows({ localPlayerId }); // único reintento
+    }
+    const rows = result?.rows;
+    // fetchRankingRows lanza error si falla cualquier página; además se rechaza un ranking vacío.
+    if (!Array.isArray(rows) || rows.length === 0) throw new Error('ranking vacío o incompleto');
+    testRankingAt = Date.now();
+    rawServerScores = rows;
+    applyServerRanking();
+    syncTestProfile();
+  } catch (e) {
+    testRankingAt = Date.now(); // sin bucle: el próximo intento llega por intervalo o por evento
+    if (testRankingPending || !testRankingAllowed()) console.info('[TEST] Ranking pospuesto (sin conexión o en segundo plano); se conserva el último válido.');
+    else console.warn('[TEST] Ranking no disponible por ahora; se conserva el último válido:', e?.message || e);
+  } finally {
+    testRankingBusy = false;
+  }
+}
+async function syncTestProfile() {
+  if (!testFeatures || !playerName || containsProfanity(playerName)) return;
+  const signature = `${playerName}|${profile.avatar}`;
+  if (storageGet(TEST_PROFILE_PUSHED_KEY) === signature) return;
+  try {
+    const r = await testFeatures.pushProfile({ name: playerName, avatar: profile.avatar });
+    if (r?.status === 'ok') storageSet(TEST_PROFILE_PUSHED_KEY, signature);
+  } catch (e) { /* se reintenta en la próxima actualización */ }
+}
+if (USES_SUPABASE) {
+  // Etapa 3.3e · P1: el intervalo solo consulta con conexión y en primer plano; al volver, se actualiza.
+  setInterval(() => { if (testRankingAllowed()) refreshTestRanking(false); }, 60000);
+  window.addEventListener('online', () => { setTimeout(() => refreshTestRanking(true), 800); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') refreshTestRanking(testRankingPending);
+  });
+  // Escape de Salieri: cada carrera nueva (runId nuevo) abre su sesión de partida en el servidor.
+  let lastSalieriRunId = '';
+  setInterval(() => {
+    try {
+      if (scene !== 'salieri-runner') return;
+      const id = String(salieriRunner?.runId || '');
+      if (!id || id === lastSalieriRunId) return;
+      lastSalieriRunId = id;
+      const ts = parseInt(id.split('-')[1] || '', 36);
+      markTestRun('escape-salieri', Number.isFinite(ts) && ts <= Date.now() && ts > Date.now() - 3600000 ? ts : Date.now());
+    } catch (e) { /* el corredor todavía no existe */ }
+  }, 400);
+  // Vincular el perfil histórico (InstantDB): deja un pedido pendiente de revisión, nunca se aprueba solo.
+  const claimButton = document.createElement('button');
+  claimButton.type = 'button';
+  claimButton.textContent = '🔗 Perfil histórico';
+  claimButton.setAttribute('aria-label', 'Vincular mi perfil histórico del ranking');
+  claimButton.style.cssText = 'position:fixed;left:max(6px,env(safe-area-inset-left));top:max(46px,calc(env(safe-area-inset-top) + 44px));z-index:12;display:none;padding:4px 9px;border-radius:10px;background:#211732;color:#ffd84a;border:2px solid #ffd84a;font:800 11px Nunito,sans-serif;box-shadow:0 2px 6px #0006;';
+  claimButton.addEventListener('pointerdown', (event) => event.stopPropagation());
+  claimButton.addEventListener('click', async () => {
+    if (!testFeatures) { window.alert('Conectando con el ranking… intentá de nuevo en unos segundos.'); return; }
+    try {
+      const claims = await testFeatures.myLegacyClaims();
+      const summary = claims.length
+        ? claims.map((c) => `• ${c.claimed_name}: ${c.status === 'approved' ? 'aprobado ✅' : c.status === 'rejected' ? 'rechazado' : 'pendiente de revisión ⏳'}`).join('\n')
+        : 'Todavía no pediste ningún vínculo.';
+      const name = window.prompt(`Tus pedidos:\n${summary}\n\n¿Con qué apodo jugabas antes? Lo revisa un responsable de la Orquesta antes de unir tus puntajes.`, playerName || '');
+      if (name === null || !name.trim()) return;
+      const r = await testFeatures.requestLegacyClaim(name, { source: IS_PRODUCTION ? 'oefv-web' : 'oefv-dev-test', currentName: playerName, requestedAt: new Date().toISOString() },
+        // En la versión pública este celular conserva su identificador anterior: ayuda al responsable, no prueba identidad.
+        { legacyHint: IS_PRODUCTION ? localPlayerId.slice(0, 64) : null });
+      const messages = {
+        pending: '¡Listo! Tu pedido quedó pendiente de revisión.',
+        already_linked: 'Tu perfil ya está vinculado.',
+        too_many_pending: 'Ya tenés 3 pedidos pendientes. Esperá la revisión.',
+        rate_limited: 'Hiciste muchos pedidos hoy. Probá mañana.',
+        invalid_name: 'El apodo debe tener entre 1 y 16 caracteres.',
+        no_profile: 'Tu perfil todavía no se creó en el servidor. Probá de nuevo en un minuto.',
+        pending_exists: 'Ese pedido ya está pendiente.',
+      };
+      window.alert(messages[r?.status] || `No se pudo enviar el pedido (${r?.status || 'error'}).`);
+    } catch (e) {
+      window.alert('Sin conexión con el ranking. Intentá más tarde.');
+    }
+  });
+  document.body.appendChild(claimButton);
+  setInterval(() => { try { claimButton.style.display = scene === 'menu' ? 'block' : 'none'; } catch (e) { /* escena aún no definida */ } }, 400);
+}
 const hasProfile = !!storageGet('oefv-profile');
 const PROFANITY_WORDS = new Set([
   'puta', 'puto', 'putas', 'putos', 'putita', 'putito', 'putitas', 'putitos', 'putazo', 'putaza', 'putear', 'puteada', 'puteado',
@@ -1029,7 +1306,50 @@ Object.keys(best).forEach((key) => {
   else best[key] = value;
 });
 
+// ---------- Migración no destructiva v1.2 ----------
+// 1) Copia de seguridad única de los récords tal como estaban (nunca se sobrescribe).
+// 2) Unifica el récord de Salieri, que se guardaba en dos claves que podían quedar distintas.
+// Solo SUBE valores (máximo); nunca baja ni borra ninguno.
+const BEST_BACKUP_V12_KEY = 'oefv-best-backup-v1.2';
+if (storageGet(BEST_BACKUP_V12_KEY) === null) storageSet(BEST_BACKUP_V12_KEY, JSON.stringify({ savedAt: Date.now(), best: { ...best }, salieri: storageGet('oefv-salieri-best') }));
+function persistBestMax(source) {
+  const merged = mergeBestMax(best, source);
+  let changed = false;
+  Object.entries(merged).forEach(([k, v]) => { if (v > (best[k] || 0)) { best[k] = v; changed = true; } });
+  if (!changed) return false;
+  storageSet('oefv-best', JSON.stringify(best));
+  if ((best['escape-salieri'] || 0) > Number(storageGet('oefv-salieri-best') || 0)) storageSet('oefv-salieri-best', String(best['escape-salieri']));
+  return true;
+}
+persistBestMax({ 'escape-salieri': Number(storageGet('oefv-salieri-best') || 0) });
+// Récords confirmados en el servidor para ESTE jugador (por playerId): recuperan marcas si el
+// almacenamiento local se perdió. Nunca bajan un récord local más alto.
+function adoptServerBests() {
+  try { if (persistBestMax(serverBestsFor(ranking, localPlayerId))) saveProgressLocally(); } catch (e) { /* opcional */ }
+}
+
+// Etapa 3.3 · Sesión de partida en Supabase TEST: se abre al empezar y se usa al guardar el resultado.
+// Sin conexión la partida se juega igual: se guarda sin sesión ('unverified') y se envía después.
+const testRuns = new Map();
+function markTestRun(gameKey, startedAt = Date.now()) {
+  if (!USES_SUPABASE || !gameKey) return;
+  const entry = { startedAt, sessionId: null };
+  testRuns.set(gameKey, entry);
+  if (scoreTransport) {
+    Promise.resolve(scoreTransport.startSession(gameKey))
+      .then((id) => { if (testRuns.get(gameKey) === entry) entry.sessionId = id || null; })
+      .catch(() => {});
+  }
+}
+function takeTestRun(gameKey) {
+  const entry = testRuns.get(gameKey);
+  if (!entry) return {};
+  testRuns.delete(gameKey);
+  return { durationMs: Math.max(0, Math.min(6 * 3600 * 1000, Math.round(Date.now() - entry.startedAt))), sessionId: entry.sessionId };
+}
+
 function submitScore(game, score) {
+  score = Math.max(0, Math.round(Number(score) || 0));
   if (!best[game] || score > best[game]) {
     best[game] = score;
     storageSet('oefv-best', JSON.stringify(best));
@@ -1037,7 +1357,9 @@ function submitScore(game, score) {
   }
   if (containsProfanity(playerName)) return;
   // Cada resultado entra a la cola persistente con un UUID único; se envía cuando el servidor responde.
-  syncQueue.enqueue({ playerId: localPlayerId, game, score, name: playerName, avatar: profile.avatar })
+  // Etapa 3.3: en Supabase TEST viaja también la duración y la sesión de partida del servidor (si hubo conexión).
+  const run = takeTestRun(game);
+  syncQueue.enqueue({ playerId: localPlayerId, game, score, name: playerName, avatar: profile.avatar, durationMs: run.durationMs ?? null, sessionId: run.sessionId ?? null })
     .then(({ saved }) => {
       if (saved) return;
       saveStatusBadge.textContent = t('⚠ No se pudo guardar el puntaje para el ranking (almacenamiento lleno o bloqueado)');
@@ -1096,7 +1418,10 @@ const GAMES = [
 ];
 const WELCOME_PREF_KEY = 'oefv-welcome-enabled';
 let welcomeEnabled = storageGet(WELCOME_PREF_KEY) !== 'false';
-let scene = welcomeEnabled ? 'intro' : (hasProfile ? 'menu' : 'profile');
+// Al volver de Ritmo Sinfónico (otra página) se entra directo al menú o a su ranking, sin repetir la bienvenida.
+const RETURN_HASH = window.location.hash;
+if (RETURN_HASH) { try { history.replaceState(null, '', window.location.pathname + window.location.search); } catch (e) { /* sin acción */ } }
+let scene = RETURN_HASH === '#menu' ? 'menu' : RETURN_HASH === '#sinfonico' ? 'ranking' : welcomeEnabled ? 'intro' : (hasProfile ? 'menu' : 'profile');
 welcomeLayout = scene === 'intro';
 // Recalcula el lienzo ahora que se sabe si arranca la bienvenida (detecta vertical/horizontal desde el primer cuadro).
 resize();
@@ -1179,7 +1504,7 @@ function toggleWelcomePreference() {
   saveProgressLocally();
 }
 let game = null;
-let rankingTab = 0;
+let rankingTab = RETURN_HASH === '#sinfonico' ? SINFONICO_BOARD_ID : 'general'; // clave de la pestaña elegida
 let st = {};
 let score = 0;
 let combo = 0;
@@ -1251,15 +1576,14 @@ function saveProgressLocally() {
     let previousValues = {};
     try { previousValues = JSON.parse(storageGet(LOCAL_PROGRESS_SNAPSHOT_KEY) || 'null')?.values || {}; } catch (e) { previousValues = {}; }
     const isJson = (text) => { try { JSON.parse(text); return true; } catch (e) { return false; } };
-    for (let index = 0; index < localStorage.length; index += 1) {
-      const key = localStorage.key(index);
+    for (const key of appStorage.keys()) {
       if (!key?.startsWith('oefv-') || key === LOCAL_PROGRESS_SNAPSHOT_KEY || key.endsWith(CORRUPT_BACKUP_SUFFIX)) continue;
       const current = storageGet(key);
       const previous = previousValues[key];
       // Un dato actual dañado no reemplaza una versión válida del respaldo.
       values[key] = (typeof previous === 'string' && !isJson(current) && isJson(previous)) ? previous : current;
     }
-    localStorage.setItem(LOCAL_PROGRESS_SNAPSHOT_KEY, JSON.stringify({ version: 1, savedAt: Date.now(), values }));
+    appStorage.setItem(LOCAL_PROGRESS_SNAPSHOT_KEY, JSON.stringify({ version: 1, savedAt: Date.now(), values }));
     // Copia adicional en IndexedDB (no reemplaza a localStorage, que sigue siendo la fuente principal).
     kvSet('progress-snapshot', { version: 1, savedAt: Date.now(), values }).catch(() => {});
     if (Date.now() - lastStorageWriteFailureAt < 5000) {
@@ -1395,7 +1719,7 @@ function drawSalieriEscapeIntro() {
   const imgCy = cardY + 38 * U;
   const cards = [
     { head: '¡Recolectá las corcheas!', sub: 'Sumá puntos durante tu aventura', badge: true, color: '#ffe45d' },
-    { head: '¡Evitá los obstáculos!', sub: 'Esquivá los estuches y atriles', badge: false, color: '#ff8a8a' },
+    { head: '¡Evitá los obstáculos!', sub: HL('Tenés 3 vidas: cada choque resta una', 'You have 3 lives: each crash takes one'), badge: false, color: '#ff8a8a' },
     { head: '¡Cuidado con Salieri!', sub: 'No dejes que te atrape', badge: null, color: '#d6a0ff' },
   ];
   cards.forEach((card, i) => {
@@ -1464,10 +1788,7 @@ function handleSalieriRunnerEvents() {
     else if (event.type === 'salieri' || event.type === 'salieri-warning' || event.type === 'salieri-friendly'
       || event.type === 'salieri-friendly-warning' || event.type === 'hit' || event.type === 'trick') playEscapeEffect(escapeSalieriSound);
     else if (event.type === 'collect') playMetalNote(2);
-    else if (event.type === 'life-reward') {
-      popups.push({ x: W * 0.52, y: H * 0.35, text: '¡BRAVO! +1 VIDA', color: '#ffe45d', life: 1.8 });
-      playCorrectJingle();
-    } else if (event.type === 'salieri-defeated') {
+    else if (event.type === 'salieri-defeated') {
       storageSet(ESCAPE_SALIERI_CLEAN_COUNT_KEY, String(event.cleanTotal || salieriRunner.salieriCleanChallengesTotal));
       saveProgressLocally();
       popups.push({ x: W * 0.5, y: H * 0.42, text: event.victory || '¡DESAFÍO SUPERADO!', color: '#d9a2ff', life: 2.1 });
@@ -1475,19 +1796,13 @@ function handleSalieriRunnerEvents() {
     } else if (event.type === 'salieri-help') {
       storageSet(ESCAPE_SALIERI_FRIENDLY_VISITS_KEY, String(event.visits || salieriRunner.salieriFriendlyVisits));
       saveProgressLocally();
-      const helpText = event.help === 'life' ? '¡SALIERI TE AYUDA! +1 VIDA'
-        : event.help === 'notes' ? '¡SALIERI TE AYUDA! +5 NOTAS ♪'
-          : event.help === 'shield' ? '¡SALIERI TE AYUDA! ESCUDO MUSICAL'
-            : '¡SALIERI TE AYUDA! TEMPO LENTO';
+      const helpText = event.help === 'notes' ? '¡SALIERI TE AYUDA! +5 NOTAS ♪' : '¡SALIERI TE AYUDA! TEMPO LENTO';
       popups.push({ x: W * 0.5, y: H * 0.42, text: helpText, color: '#ffe45d', life: 2 });
       playCorrectJingle();
     } else if (event.type === 'salieri-ally-unlocked') {
       storageSet(ESCAPE_SALIERI_ALLY_KEY, 'true');
       saveEscapeAchievements();
       escapeMusic.pause();
-    } else if (event.type === 'shield-block') {
-      popups.push({ x: W * 0.5, y: H * 0.34, text: '¡EL ESCUDO MUSICAL TE PROTEGIÓ!', color: '#7deaff', life: 1.5 });
-      playCorrectJingle();
     } else if (event.type === 'ally-dialog-closed') startEscapeMusic();
     else if (event.type === 'pause') escapeMusic.pause();
     else if (event.type === 'resume') startEscapeMusic();
@@ -1520,6 +1835,20 @@ function openDifficultySelect(gameIndex) {
   pendingGameIndex = gameIndex;
   scene = 'difficulty-select';
 }
+
+// Ritmo Sinfónico reemplaza al Ritmo clásico como minijuego activo. El código y los récords del clásico se conservan.
+function openRitmoSinfonico() {
+  saveProgressLocally();
+  try { history.replaceState(null, '', '#menu'); } catch (e) { /* al volver con «atrás» se verá la bienvenida */ }
+  window.location.href = './ritmo2/ritmo-sinfonico.html';
+}
+// Mejor marca v3 guardada en este celular por ritmo2/sinfonico/app.js (separada del récord del Ritmo clásico).
+const sinfonicoLocalBest = (() => {
+  try {
+    const records = JSON.parse(window.localStorage.getItem(`${LOCAL_PREFIX}ritmo-sinfonico-v1`))?.records || {};
+    return Object.entries(records).reduce((max, [key, r]) => (key.endsWith('|v3') ? Math.max(max, Number(r?.puntos) || 0) : max), 0);
+  } catch (e) { return 0; }
+})();
 
 function openMeterSelect() {
   pendingGameIndex = 0;
@@ -1592,6 +1921,7 @@ function startGame(i) {
 
 function beginGame(i) {
   game = GAMES[i];
+  markTestRun(game?.key);
   scene = 'play';
   score = 0;
   combo = 0;
@@ -1636,9 +1966,10 @@ function endGame() {
   const xpBefore = totalPoints + getBonusXp();
   stopRoscoMedia();
   if (marathonRun) saveMarathonRecord();
-  submitScore(game.key, marathonRun ? Math.min(score, ROSCO_RANKING_MAX) : score);
+  // v1.2.2: el Rosco ya no tiene tope; se envía el puntaje real completo.
+  submitScore(game.key, score);
   // Tablas por nivel: solo cuando las reglas de InstantDB acepten 'rosco-<nivel>' (ver INSTANTDB_SECURITY.md).
-  if (marathonRun && ROSCO_LEVEL_BOARDS_ONLINE) submitScore(`rosco-${st.marathon.level}`, Math.min(score, ROSCO_RANKING_MAX));
+  if (marathonRun && ROSCO_LEVEL_BOARDS_ONLINE) submitScore(`rosco-${st.marathon.level}`, score);
   lastNewAward = addTotal(score);
   if (!duel) {
     homeProgressAfterRun({
@@ -1650,14 +1981,45 @@ function endGame() {
   const firstSuccessfulConcert = score >= 100 && gamesWon === 0
     && storageGet(FIRST_CONCERT_INVITATION_KEY) !== 'true';
   if (score >= 100) recordGameWin();
-  lastRankPos = ranking.filter((r) => r.game === game.key && r.score > score).length + 1;
+  lastRankPos = Math.max(1, boardFor(game.key).findIndex((r) => r.key === myPlayerKey()) + 1);
   playSfx(sfxClap);
   if (firstSuccessfulConcert) openOrchestraInvitation('result', true);
 }
 
 function rivalFor(gameKey, pts) {
-  const above = ranking.filter((r) => r.game === gameKey && r.score > pts);
+  const above = boardFor(gameKey).filter((r) => r.score > pts && r.key !== myPlayerKey());
   return above.length ? above[above.length - 1] : null;
+}
+
+// ---------- Rankings v1.2 (una fila por jugador, con caché para no recalcular cada cuadro) ----------
+function myPlayerKey() { return `id:${localPlayerId}`; }
+const boardMemo = new Map();
+function memoBoard(id, build) {
+  const sig = `${ranking.length}|${ranking[0]?.id || ''}|${JSON.stringify(best)}|${playerName}|${profile.avatar}`;
+  const hit = boardMemo.get(id);
+  if (hit && hit.ref === ranking && hit.sig === sig) return hit.value;
+  const value = build();
+  boardMemo.set(id, { ref: ranking, sig, value });
+  return value;
+}
+// Ranking de un minijuego: mejor marca por jugador. Incluye la marca local aún no confirmada (nunca menor).
+function boardFor(gameKey) {
+  return memoBoard(`g:${gameKey}`, () => {
+    const list = bestPerPlayer(ranking, gameKey).filter((e) => e.key !== myPlayerKey());
+    const mineServer = bestPerPlayer(ranking.filter((r) => r.playerId === localPlayerId), gameKey)[0];
+    const mine = Math.max(mineServer?.score || 0, Number(best[gameKey]) || 0);
+    if (mine > 0 && !containsProfanity(playerName)) list.push({ key: myPlayerKey(), playerId: localPlayerId, name: playerName, avatar: profile.avatar, score: mine, timestamp: mineServer?.timestamp || Date.now() });
+    return list.sort((a, b) => b.score - a.score || a.timestamp - b.timestamp);
+  });
+}
+function generalBoardNow() {
+  return memoBoard('general', () => generalBoard(ranking, containsProfanity(playerName) ? null : {
+    key: myPlayerKey(), playerId: localPlayerId, name: playerName, avatar: profile.avatar, bests: best,
+  }));
+}
+function myGeneralPosition() {
+  const i = generalBoardNow().findIndex((p) => p.key === myPlayerKey());
+  return i >= 0 ? i + 1 : 0;
 }
 
 function reward(x, y, pts, text) {
@@ -2258,6 +2620,7 @@ function beginSoloQuiz(gameKey, topic) {
     st.lives = null;
   }
   roscoReview = null;
+  markTestRun(gameKey);
   scene = 'play';
   setMusicTrack(GAME_MUSIC.sinfonico);
   music.volume = 0.08;
@@ -2265,7 +2628,8 @@ function beginSoloQuiz(gameKey, topic) {
 }
 
 // ---------- Rosco maratón (solo modo solitario) ----------
-const ROSCO_RANKING_MAX = 20000; // límite actual de las reglas del ranking para 'rosco' (no se modifica)
+// Bonificación por racha (solo Rosco solitario): cada 5 respuestas correctas seguidas.
+const ROSCO_STREAK_STEP = 5;
 const ROSCO_MARATHON_RECORD_KEY = 'oefv-rosco-maraton-record';
 const ROSCO_TRANSITION_TIME = 3.4;
 const roscoL = (es, en) => (getLang() === 'en' ? en : es);
@@ -2481,6 +2845,12 @@ function answerSoloQuiz(index, timedOut = false) {
       const speed = Math.max(0, 1 - st.qTime / Math.max(1, st.timeLimit));
       const pts = Math.round((100 + 60 * speed) * m.params.mult * (st.typing ? 1.5 : 1));
       reward(W / 2, H * 0.48, pts, roscoL('¡Respuesta correcta!', 'Correct!'));
+      // Racha: +150, +300, +450… (× multiplicador del nivel) cada 5 aciertos consecutivos, sin tope.
+      if (combo > 0 && combo % ROSCO_STREAK_STEP === 0) {
+        const streakBonus = Math.round(150 * (combo / ROSCO_STREAK_STEP) * m.params.mult);
+        score += streakBonus;
+        popups.push({ x: W / 2, y: H * 0.42, text: roscoL(`🔥 ¡Racha de ${combo}! +${streakBonus}`, `🔥 ${combo} in a row! +${streakBonus}`), life: 1.6, color: '#ff9c24' });
+      }
       playCorrectJingle();
     } else {
       miss(W / 2, H * 0.48, timedOut ? roscoL('¡Se acabó el tiempo!', 'Time is up!') : roscoL('¡Probá la próxima!', 'Next one!'));
@@ -2543,6 +2913,12 @@ function publishDuelPresence(extra = {}) {
 }
 
 function startDuelRoom(code, isHost) {
+  if (IS_TEST_ENV) {
+    // Etapa 3.2b: no hay salas de prueba independientes; en TEST los duelos quedan deshabilitados.
+    duelError = 'Duelos deshabilitados en el modo TEST.';
+    scene = 'quiz-room';
+    return;
+  }
   if (!db) {
     duelError = 'La conexión online no está disponible. Revisá la configuración de InstantDB.';
     scene = 'quiz-room';
@@ -3428,8 +3804,13 @@ function update(dt) {
     return;
   }
   if (scene === 'salieri-runner') {
-    if (!isMobilePortrait() && !escapeIntroOpen) {
+    if (escapeIntroOpen) return;
+    if (!isMobilePortrait()) {
       salieriRunner.update(dt, W, H);
+      handleSalieriRunnerEvents();
+    } else if (salieriRunner.time > 0 && !salieriRunner.paused && !salieriRunner.finished) {
+      // Se giró el teléfono en plena carrera: queda en pausa para no perder una vida al volver a horizontal.
+      salieriRunner.togglePause();
       handleSalieriRunnerEvents();
     }
     return;
@@ -4780,6 +5161,82 @@ function drawHomeProfile(x, y, w, h) {
   }, 0.42);
 }
 
+// Desafío de Verano 2027: tarjeta protagonista, por encima de los minijuegos. Toda la tarjeta abre la clasificación.
+const summerCardSize = (w) => Math.min(w, H * 0.52);
+const summerCardHeight = (w) => summerCardSize(w) * 0.9 + 157 * U;
+function drawHomeSummer(x, y, w, h) {
+  const s = summerCardSize(w);
+  const cx = x + w / 2;
+  const event = summerEvent;
+  const me = event?.me;
+  const n = (value) => (Number(value) || 0).toLocaleString('es-AR');
+  homeCard(x, y, w, h, '#FF9C24', openSummerRanking, () => {
+    // Ilustración, recortada para cubrir todo el ancho.
+    const artH = s * 0.56;
+    if (SUMMER_ART.complete && SUMMER_ART.naturalWidth) {
+      const k = Math.max(w / SUMMER_ART.naturalWidth, artH / SUMMER_ART.naturalHeight);
+      const dw = SUMMER_ART.naturalWidth * k;
+      const dh = SUMMER_ART.naturalHeight * k;
+      ctx.save();
+      ctx.beginPath(); ctx.rect(x, y, w, artH); ctx.clip();
+      ctx.drawImage(SUMMER_ART, cx - dw / 2, y + (artH - dh) / 2, dw, dh);
+      ctx.restore();
+    }
+    const shade = ctx.createLinearGradient(0, y + artH * 0.62, 0, y + artH);
+    shade.addColorStop(0, 'rgba(40,16,66,0)'); shade.addColorStop(1, 'rgba(40,16,66,1)');
+    ctx.fillStyle = shade; ctx.fillRect(x, y + artH * 0.62, w, artH * 0.38 + 1);
+    ctx.fillStyle = 'rgba(40,16,66,0.82)'; ctx.fillRect(x, y + artH, w, h - artH);
+    animatedTitle(HL('DESAFÍO DE VERANO 2027', 'SUMMER CHALLENGE 2027'), cx, y + s * 0.1, 25, '#FFD52B', w * 0.92);
+    const formula = HL('Ritmo Sinfónico + Rosco + Escape de Salieri', 'Symphonic Rhythm + Wheel + Salieri Escape');
+    text(formula, cx, y + artH - 3 * U, menuFitSize(formula, w * 0.92, 13, 11), '#fff');
+
+    // Premios
+    const lang = getLang() === 'en' ? 1 : 0;
+    const gap = 8 * U;
+    const prizeW = (w - gap * 4) / 3;
+    const prizeH = s * 0.34;
+    const prizeY = y + artH + 14 * U;
+    SUMMER_PRIZES.forEach((prize, i) => {
+      const px = x + gap + i * (prizeW + gap);
+      const pcx = px + prizeW / 2;
+      ctx.fillStyle = homeAlpha(prize.color, i === 0 ? 0.3 : 0.17);
+      ctx.beginPath(); ctx.roundRect(px, prizeY, prizeW, prizeH, 12 * U); ctx.fill();
+      ctx.strokeStyle = prize.color; ctx.lineWidth = (i === 0 ? 2.4 : 1.4) * U; ctx.stroke();
+      drawIntroSprite(prize.img, pcx, prizeY + prizeH * 0.46 + Math.sin(time * 2 + i) * 1.5 * U, prizeW * 0.86, prizeH * 0.62);
+      homePill(prize.place[lang], pcx, prizeY, 18 * U, prize.color, '#1a0f3d', 10.5);
+      text(prize.name[lang], pcx, prizeY + prizeH * 0.93, menuFitSize(prize.name[lang], prizeW * 0.94, 11.5, 10), '#fff');
+    });
+
+    // Puesto y puntaje propios
+    const boxY = prizeY + prizeH + 10 * U;
+    const boxW = (w - gap * 3) / 2;
+    [
+      [HL('TU PUESTO', 'YOUR RANK'), me ? HL(`#${me.pos} de ${event.totalPlayers}`, `#${me.pos} of ${event.totalPlayers}`) : event ? HL('Jugá y entrá', 'Play to enter') : '—'],
+      [HL('TU PUNTAJE', 'YOUR SCORE'), event ? `${n(me?.score)} pts` : '—'],
+    ].forEach(([label, value], i) => {
+      const bx = x + gap + i * (boxW + gap);
+      ctx.fillStyle = 'rgba(6,10,34,0.72)';
+      ctx.beginPath(); ctx.roundRect(bx, boxY, boxW, 44 * U, 12 * U); ctx.fill();
+      text(label, bx + boxW / 2, boxY + 15 * U, 10, '#ffcf8a');
+      text(value, bx + boxW / 2, boxY + 35 * U, menuFitSize(value, boxW * 0.9, 17, 12), '#fff');
+    });
+    const marksY = boxY + 59 * U;
+    const marks = event
+      ? HL(`Ritmo ${n(me?.bests.ritmo)} + Rosco ${n(me?.bests.rosco)} + Salieri ${n(me?.bests['escape-salieri'])}`, `Rhythm ${n(me?.bests.ritmo)} + Wheel ${n(me?.bests.rosco)} + Salieri ${n(me?.bests['escape-salieri'])}`)
+      : HL('Conectate para ver tu puesto y tu puntaje', 'Go online to see your rank and score');
+    text(marks, cx, marksY, menuFitSize(marks, w * 0.92, 11, 10), '#ffe9c9');
+    homePill(HL('VER RANKING ▶', 'SEE RANKING ▶'), cx, marksY + 21 * U, 26 * U, '#22c97a', '#fff', 13, 150 * U);
+    const closing = HL('Cierra el 31/01/2027 a las 23:59:59 (Argentina)', 'Closes 31/01/2027 at 23:59:59 (Argentina)');
+    text(closing, cx, marksY + 50 * U, menuFitSize(closing, w * 0.92, 11, 10), '#FFD52B');
+    // En TEST el evento usa fechas propias: se muestran aparte para no confundirlas con las oficiales.
+    const detail = IS_TEST_ENV && event && event.endsAt !== SUMMER_OFFICIAL_END
+      ? HL(`Fechas de TEST: ${argentinaTime.format(event.startsAt)} a ${argentinaTime.format(event.endsAt)}${event.status === 'finalizado' ? ' (terminó)' : ''}`,
+        `TEST dates: ${argentinaTime.format(event.startsAt)} to ${argentinaTime.format(event.endsAt)}${event.status === 'finalizado' ? ' (ended)' : ''}`)
+      : HL('Todos empiezan desde cero', 'Everyone starts from zero');
+    text(detail, cx, marksY + 65 * U, menuFitSize(detail, w * 0.92, 10, 10), '#e6e3ff');
+  }, 0.5);
+}
+
 // 3. Escape de Salieri: tarjeta destacada con el zorro director y Salieri.
 function drawHomeEscape(x, y, w, h) {
   homeCard(x, y, w, h, '#FF28CC', openSalieriEscapeFromMenu, () => {
@@ -4804,7 +5261,7 @@ function drawHomeEscape(x, y, w, h) {
 // 4. Elegí tu aventura: cuatro minijuegos con personaje, color propio y récord.
 const HOME_GAME_CARDS = [
   { key: 'dirigir', es: 'DIRIGIR', en: 'CONDUCT', dEs: 'Aprendé a dirigir paso a paso', dEn: 'Learn to conduct step by step', color: '#1269F3', mascot: 0, action: () => openConductingSchool() },
-  { key: 'ritmo', es: 'SEGUIR EL RITMO', en: 'FOLLOW THE RHYTHM', dEs: 'Sentí la música y seguí el compás', dEn: 'Feel the music and keep the beat', color: '#FF28CC', mascot: 1, action: () => openDifficultySelect(1) },
+  { key: 'ritmo', es: 'RITMO SINFÓNICO', en: 'SYMPHONIC RHYTHM', dEs: 'Tocá junto a una orquesta real', dEn: 'Play along with a real orchestra', color: '#FF28CC', mascot: 1, record: () => sinfonicoLocalBest, action: () => openRitmoSinfonico() },
   { key: 'sinfonico', es: 'DESAFÍO SINFÓNICO', en: 'SYMPHONIC CHALLENGE', dEs: 'Poné a prueba tu oído musical', dEn: 'Put your musical ear to the test', color: '#1BD9AE', mascot: 2, action: () => openQuizSetup('sinfonico') },
   { key: 'rosco', es: 'ROSCO MUSICAL', en: 'MUSIC WHEEL', dEs: 'Respondé de la A a la Z', dEn: 'Answer from A to Z', color: '#FF9C24', mascot: 3, action: () => openQuizSetup('rosco') },
 ];
@@ -4817,7 +5274,7 @@ function drawHomeGameCard(item, x, y, w, h, i) {
     drawFit(MENU_MASCOTS[item.mascot], x + w * 0.24, y + h - 3 * U, mh, Math.sin(time * 2.6 + i) * 1.6 * U);
     const dx = x + w * 0.69;
     wrappedText(HL(item.dEs, item.dEn), dx, y + h * 0.42, w * 0.54, 12, 9.6, '#f1edff');
-    const rec = Number(best[item.key] || 0);
+    const rec = item.record ? item.record() : Number(best[item.key] || 0);
     const chipW = w * 0.54;
     const chipH = Math.max(18, 17 * U);
     const cy = y + h - chipH - 8 * U;
@@ -4833,7 +5290,7 @@ function drawHomeGameCard(item, x, y, w, h, i) {
 const DAILY_ACTIONS = {
   'escape-salieri': () => openSalieriEscapeFromMenu(),
   rosco: () => openQuizSetup('rosco'),
-  ritmo: () => openDifficultySelect(1),
+  ritmo: () => openRitmoSinfonico(),
   dirigir: () => openMeterSelect(),
   sinfonico: () => openQuizSetup('sinfonico'),
 };
@@ -4869,7 +5326,7 @@ function drawHomeEvents(x, y, w, events, cardH) {
   events.forEach((ev, i) => {
     const ey = y + i * (cardH + 10 * U);
     const color = /^#[0-9a-f]{6}$/i.test(ev.color || '') ? ev.color : '#00DFFF';
-    homeCard(x, ey, w, cardH, color, null, () => {
+    homeCard(x, ey, w, cardH, color, ev.open || null, () => {
       const img = homeEventImage(ev.image);
       const pad = 10 * U;
       let tx = x + pad;
@@ -4890,6 +5347,7 @@ function drawHomeEvents(x, y, w, events, cardH) {
       const extras = [];
       if (Array.isArray(ev.challenges) && ev.challenges.length) extras.push(HL(`${ev.challenges.length} desafíos`, `${ev.challenges.length} challenges`));
       if (Array.isArray(ev.medals) && ev.medals.length) extras.push(ev.medals.map((m) => m.icon).join(' '));
+      if (ev.note) extras.push(ev.note);
       if (extras.length) text(extras.join(' · '), tx, ey + cardH * 0.87, 9, '#FFD52B', 'left');
     }, 0.4);
   });
@@ -4940,6 +5398,10 @@ function drawMenu() {
   let y = strip + 4 * U;
   y = drawHomeHeader(y);
   y = drawHomeMascots(y);
+  // Desafío de Verano 2027
+  const summerH = summerCardHeight(fullW);
+  drawHomeSummer(left, y + 4 * U, fullW, summerH);
+  y += 4 * U + summerH + secGap;
   // 2. Perfil
   const profileH = Math.max(100, 92 * U);
   drawHomeProfile(left, y, fullW, profileH);
@@ -5133,9 +5595,9 @@ function drawMissions() {
   drawNeonPanel(W * 0.06, H * 0.2, W * 0.88, H * 0.39, '#FF28CC', 'rgba(73,17,145,0.98)', 'rgba(17,20,67,0.98)');
   text('🏆', W / 2, H * 0.3, 34, '#FFD52B');
   text('DESAFÍO DESTACADO', W / 2, H * 0.37, 17, '#FFD52B');
-  wrappedText('Jugá una ronda de Seguir el Ritmo y tratá de superar tu propio récord.', W / 2, H * 0.43, W * 0.72, 22, 14, '#fff');
+  wrappedText(HL('Jugá una obra de Ritmo Sinfónico y tratá de superar tu propio récord.', 'Play a Symphonic Rhythm piece and try to beat your own record.'), W / 2, H * 0.43, W * 0.72, 22, 14, '#fff');
   wrappedText('El puntaje depende de tu partida. No hay bonus ni racha diaria configurados.', W / 2, H * 0.52, W * 0.72, 19, 11, '#d8d5ff');
-  button('🎵 JUGAR AHORA', W * 0.13, H * 0.67, W * 0.74, H * 0.075, () => openDifficultySelect(1), '#FFD52B', 17);
+  button('🎵 JUGAR AHORA', W * 0.13, H * 0.67, W * 0.74, H * 0.075, openRitmoSinfonico, '#FFD52B', 17);
   button('🎻 Conocé la orquesta real', W * 0.13, H * 0.59, W * 0.74, H * 0.055,
     () => openOrchestraInfo('missions'), '#8B20F5', 11.5);
   button('← Volver al menú', W * 0.2, H * 0.79, W * 0.6, H * 0.065, returnToMenu, '#1269F3', 15);
@@ -5146,12 +5608,10 @@ function deleteLocalProfile() {
   const confirmed = window.confirm(t('¿Borrar el perfil y todo el progreso guardado en este dispositivo? Esto no elimina puntajes que ya estén en el ranking online.'));
   if (!confirmed) return;
   try {
-    const keysToRemove = [];
-    for (let index = 0; index < localStorage.length; index += 1) {
-      const key = localStorage.key(index);
-      if (key?.startsWith('oefv-')) keysToRemove.push(key);
-    }
-    keysToRemove.forEach((key) => localStorage.removeItem(key));
+    // Etapa 3.2b: solo claves del espacio activo (en TEST nunca alcanza datos reales).
+    const keysToRemove = appStorage.keys().filter((key) => key?.startsWith('oefv-'));
+    keysToRemove.forEach((key) => appStorage.removeItem(key));
+    if (IS_PRODUCTION) appStorage.removeItem('sb-oefv-auth'); // el próximo perfil de este celular usa otra cuenta
   } catch (error) {
     window.alert(t('No se pudo borrar el perfil local. Revisá los permisos de almacenamiento del navegador.'));
     return;
@@ -5716,7 +6176,7 @@ function drawProfileHero() {
   const award = awardFor(totalPoints);
   const awardIndex = AWARDS.indexOf(award);
   const nextAward = AWARDS[awardIndex + 1];
-  const rankingIndex = ranking.findIndex((entry) => entry.name === playerName);
+  const rankingIndex = myGeneralPosition() - 1;
   const statsRect = { x: W * 0.34, y: H * 0.212, w: W * 0.61, h: H * 0.112 };
   drawNeonPanel(statsRect.x, statsRect.y, statsRect.w, statsRect.h, '#00DFFF', 'rgba(13,38,75,0.96)', 'rgba(12,17,51,0.98)');
   text(`${award.icon} NIVEL ${awardIndex + 1} · ${award.name}`, statsRect.x + 8 * U, statsRect.y + statsRect.h * 0.23, 9.2, '#FFD52B', 'left');
@@ -5906,42 +6366,72 @@ function drawRanking() {
   drawCover(STAGES[selectedStage].img);
   ctx.fillStyle = 'rgba(8,12,24,0.6)';
   ctx.fillRect(0, 0, W, H);
-  title('RANKING', W / 2, H * 0.08, 28);
-  const tabs = ['Dirigir', 'Ritmo', 'Sinfónico', 'Rosco'];
-  tabs.forEach((t, i) => button(t, W * (0.04 + i * 0.23), H * 0.11, W * 0.22, H * 0.05, () => { rankingTab = i; }, rankingTab === i ? '#ff3d7f' : '#3a3a6a', 11));
-  const key = GAMES[rankingTab].key;
-  const list = ranking.filter((r) => r.game === key).slice(0, 10);
-  const me = ranking.filter((r) => r.game === key && r.name === playerName)[0];
+  // General (mejor Ritmo Sinfónico v3 + mejor Rosco + mejor Salieri), evento, minijuegos activos y, al final, el historial del Ritmo clásico.
+  const tabs = [{ key: 'general', es: 'General', en: 'Overall' }];
+  if (summerEvent) tabs.push({ key: SUMMER_EVENT_ID, es: 'Verano', en: 'Summer' });
+  if (sinfonicoBoard) tabs.push({ key: SINFONICO_BOARD_ID, es: 'Sinfónico', en: 'Symphonic' });
+  tabs.push(...RANKED_GAMES.filter((g) => g.key !== 'ritmo'), { key: 'ritmo', es: 'Clásico', en: 'Classic' });
+  const { key } = tabs.find((tab) => tab.key === rankingTab) || tabs[0]; // el evento puede no haber llegado todavía
+  const event = key === SUMMER_EVENT_ID ? summerEvent : null;
+  const sinfonico = key === SINFONICO_BOARD_ID ? sinfonicoBoard : null;
+  const server = event || sinfonico; // tablas que ordena y numera el servidor
+  title(event ? HL('DESAFÍO DE VERANO', 'SUMMER CHALLENGE') : sinfonico ? HL('RITMO SINFÓNICO', 'SYMPHONIC RHYTHM') : key === 'ritmo' ? HL('RITMO CLÁSICO', 'CLASSIC RHYTHM') : 'RANKING', W / 2, H * 0.08, server || key === 'ritmo' ? 24 : 28);
+  const tabW = W * 0.92 / tabs.length;
+  tabs.forEach((tab, i) => button(HL(tab.es, tab.en), W * 0.04 + i * tabW, H * 0.11, tabW - W * 0.008, H * 0.05, () => { rankingTab = tab.key; }, key === tab.key ? '#ff3d7f' : '#3a3a6a', tabs.length > 5 ? 9.5 : 11));
+  const isGeneral = key === 'general';
+  const board = server ? server.rows : isGeneral ? generalBoardNow() : boardFor(key);
+  const list = board.slice(0, 10);
+  const myIndex = server ? (server.me ? server.me.pos - 1 : -1) : board.findIndex((r) => r.key === myPlayerKey());
+  const me = server ? server.me : myIndex >= 0 ? board[myIndex] : null;
+  const boardSize = server ? server.totalPlayers : board.length;
   list.forEach((r, i) => {
-    const y = H * (0.19 + i * 0.062);
-    const mine = r.name === playerName;
+    const y = H * (0.19 + i * 0.058);
+    const mine = r.key === myPlayerKey();
     const rowX = W * 0.05;
     const rowW = W * 0.9;
-    const rowH = H * 0.054;
+    const rowH = H * 0.05;
     panel(rowX, y, rowW, rowH, mine ? 0.85 : 0.5);
-    if (i < 3) {
+    const place = (r.pos || i + 1) - 1; // en el evento, el puesto lo define el servidor
+    if (place < 3) {
       const podiumColors = ['#FFD52B', '#DCE7F2', '#E59B65'];
       ctx.save();
-      ctx.shadowColor = podiumColors[i];
+      ctx.shadowColor = podiumColors[place];
       ctx.shadowBlur = 8 * U;
-      ctx.strokeStyle = podiumColors[i];
+      ctx.strokeStyle = podiumColors[place];
       ctx.lineWidth = 1.8 * U;
       ctx.beginPath(); ctx.roundRect(rowX, y, rowW, rowH, 11 * U); ctx.stroke();
       ctx.restore();
     }
-    text(['🥇', '🥈', '🥉'][i] || `${i + 1}.`, W * 0.1, y + H * 0.036, 15);
-    avatarBadge(r.avatar || 0, W * 0.2, y + H * 0.027, H * 0.045);
-    text(r.name, W * 0.27, y + H * 0.024, 14, mine ? '#ffe14d' : '#fff', 'left');
-    text(String(r.score), W * 0.91, y + H * 0.036, 16, '#4df0ff', 'right');
+    text(['🥇', '🥈', '🥉'][place] || `${place + 1}.`, W * 0.1, y + H * 0.034, 15);
+    avatarBadge(r.avatar || 0, W * 0.2, y + H * 0.025, H * 0.042);
+    text(r.name, W * 0.27, y + H * 0.022, 14, mine ? '#ffe14d' : '#fff', 'left');
+    text(r.score.toLocaleString('es-AR'), W * 0.91, y + H * 0.034, 16, '#4df0ff', 'right');
   });
-  if (!list.length) text(rankingLive ? 'Todavía nadie jugó. ¡Ganá el primer puesto!' : 'Sin ranking guardado todavía. Conectate para verlo.', W / 2, H * 0.3, 14);
-  text(me ? `Tu mejor marca online: ${me.score}` : '¡Jugá para entrar al ranking!', W / 2, H * 0.83, 13, '#ffe14d');
+  if (!list.length) text(rankingLive || server ? 'Todavía nadie jugó. ¡Ganá el primer puesto!' : 'Sin ranking guardado todavía. Conectate para verlo.', W / 2, H * 0.3, 14);
+  // Resumen del jugador: posición, total general y mejores marcas individuales.
+  const posLabel = me ? HL(`Tu puesto: #${myIndex + 1} de ${boardSize}`, `Your rank: #${myIndex + 1} of ${boardSize}`) : HL('¡Jugá para entrar al ranking!', 'Play to enter the leaderboard!');
+  const scoreLabel = event
+    ? HL(`Total del evento: ${(me?.score || 0).toLocaleString('es-AR')} pts`, `Event total: ${(me?.score || 0).toLocaleString('es-AR')} pts`)
+    : isGeneral
+    ? HL(`Total general: ${(me?.score || 0).toLocaleString('es-AR')} pts`, `Overall total: ${(me?.score || 0).toLocaleString('es-AR')} pts`)
+    : HL(`Tu mejor marca: ${(me?.score || best[key] || 0).toLocaleString('es-AR')}`, `Your best: ${(me?.score || best[key] || 0).toLocaleString('es-AR')}`);
+  text(`${posLabel}  ·  ${scoreLabel}`, W / 2, H * 0.783, 11.5, '#ffe14d');
+  const myBests = event || isGeneral ? (me?.bests || {}) : best; // las marcas del evento son independientes de los récords
+  const bestsLine = sinfonico ? (me ? `${SINFONICO_WORKS[me.work] || me.work} · ${SINFONICO_LEVELS[me.level] || me.level}` : '') : (isGeneral ? GENERAL_GAMES : RANKED_GAMES).map((g) => `${g.key !== 'ritmo' ? HL(g.es, g.en) : event ? HL('Ritmo Sinfónico', 'Symphonic Rhythm') : HL('Ritmo clásico', 'Classic Rhythm')} ${(Number(myBests[g.key]) || 0).toLocaleString('es-AR')}`).join(event || isGeneral ? ' + ' : ' · ');
+  text(bestsLine, W / 2, H * 0.81, 8.6, '#dce6ff');
+  if (event && rankingLive) {
+    const from = homeEventDate(summerEventDay(event.startsAt));
+    const to = homeEventDate(summerEventDay(event.endsAt - 1));
+    text(event.status === 'finalizado' ? HL(`Evento finalizado el ${to}`, `Event ended on ${to}`)
+      : event.status === 'proximo' ? HL(`Empieza el ${from}`, `Starts on ${from}`)
+        : HL(`Del ${from} al ${to} · suman tus mejores marcas del evento`, `${from} to ${to} · your best event scores add up`), W / 2, H * 0.838, 9.5, '#ffcf8a');
+  }
   if (!rankingLive) {
     const when = rankingSavedAt ? new Date(rankingSavedAt).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
-    text(when ? `⚪ Sin conexión · ranking del ${when}, puede estar desactualizado` : '⚪ Sin conexión · ranking no disponible', W / 2, H * 0.862, 9.5, '#cfd6ff');
-    const pending = syncQueue.state().unsynced;
-    text(`Tu récord local: ${best[key] || 0}${pending ? ` · ${pending} puntaje${pending === 1 ? '' : 's'} esperando sincronizar` : ''}`, W / 2, H * 0.89, 9.5, '#ffe9a8');
+    text(when ? `⚪ Sin conexión · ranking del ${when}, puede estar desactualizado` : '⚪ Sin conexión · ranking no disponible', W / 2, H * 0.838, 9.5, '#cfd6ff');
   }
+  const pending = syncQueue.state().unsynced;
+  if (pending) text(HL(`${pending} puntaje${pending === 1 ? '' : 's'} esperando sincronizar`, `${pending} score${pending === 1 ? '' : 's'} waiting to sync`), W / 2, H * 0.862, 9.5, '#ffe9a8');
   drawBottomNav(3);
 }
 
@@ -6243,6 +6733,7 @@ function drawDifficultySelect() {
 
 function toggleMute() {
   muted = !muted;
+  rememberSound();
   if (muted) {
     music.pause();
     welcomeMusic.pause();
@@ -6971,7 +7462,6 @@ function drawResult() {
     const ach = st.newAchievements || [];
     if (ach.length) text(`🏅 ${ach.slice(0, 3).map((a) => `${a.icon} ${a[lang]}`).join(' · ')}${ach.length > 3 ? ' …' : ''}`, W / 2, H * 0.472, 10, '#7ef0a0');
     if (m.exhausted) text(roscoL('Pronto sumaremos más preguntas para seguir el maratón.', 'More questions are coming to extend the marathon.'), W / 2, H * 0.492, 9.5, '#cfd6ff');
-    else if (score > ROSCO_RANKING_MAX) text(roscoL(`El ranking registra hasta ${ROSCO_RANKING_MAX} pts.`, `The leaderboard records up to ${ROSCO_RANKING_MAX} pts.`), W / 2, H * 0.492, 9.5, '#cfd6ff');
     if (m.allErrors.length) button(roscoL(`📖 Revisar errores (${m.allErrors.length})`, `📖 Review mistakes (${m.allErrors.length})`), W * 0.2, H * 0.686, W * 0.6, H * 0.046, () => openRoscoReview(m.allErrors), '#555078', 13);
   }
   if (duel?.finalScores?.length) {
@@ -6981,11 +7471,11 @@ function drawResult() {
     text(tied ? '¡EMPATE MUSICAL!' : sortedScores[0]?.playerId === localPlayerId ? '¡GANASTE EL DUELO! 🏆' : '¡EL RIVAL SE LLEVÓ ESTA!', W / 2, H * 0.385, 16, '#ffe14d');
     text(sortedScores.slice(0, 2).map((player) => `${player.name}: ${player.score} pts`).join('  ·  '), W / 2, H * 0.445, 12, '#fff');
   }
-  const top = ranking.filter((r) => r.game === game.key).slice(0, 4);
+  const top = boardFor(game.key).slice(0, 4);
   top.forEach((r, i) => {
     const y = H * (0.55 + i * 0.038);
     avatarBadge(r.avatar || 0, W * 0.2, y - 5 * U, 22 * U);
-    text(`${['🥇', '🥈', '🥉', '4.'][i]} ${r.name}`, W * 0.26, y, 14, r.name === playerName ? '#ffe14d' : '#fff', 'left');
+    text(`${['🥇', '🥈', '🥉', '4.'][i]} ${r.name}`, W * 0.26, y, 14, r.key === myPlayerKey() ? '#ffe14d' : '#fff', 'left');
     text(String(r.score), W * 0.85, y, 14, '#4df0ff', 'right');
   });
   if (score >= 100 && gamesWon >= 4 && gamesWon % 4 === 0 && !orchestraPromptOpenedForResult && !(marathonResult && st.marathon.allErrors.length)) {
@@ -7882,20 +8372,27 @@ function drawSalieriEscape() {
   ctx.beginPath(); ctx.rect(46 * U, 5 * U, 70 * U, 34 * U); ctx.clip();
   text(playerName, 47 * U, 22 * U, 9.5, '#fff', 'left');
   ctx.restore();
-  // Indicadores: puntos, corcheas, fase, tiempo de supervivencia y récord.
+  // Indicadores: puntos, fase y récord en grande; corcheas y tiempo en una columna secundaria.
   const en = getLang() === 'en';
-  text(`PTS ${Math.floor(salieriRunner.score)}`, W * 0.3, 25 * U, 8.5, '#ffe45d');
-  text(`♪ ${salieriRunner.notes}`, W * 0.39, 25 * U, 8.5, '#fff');
-  text(`${en ? 'PHASE' : 'FASE'} ${salieriRunner.phase}`, W * 0.47, 25 * U, 8.5, '#7deaff');
-  text(`⏱ ${formatRunTime(salieriRunner.time)}`, W * 0.555, 25 * U, 8.5, '#fff');
-  text(`${en ? 'BEST' : 'RÉC'} ${Number(storageGet(ESCAPE_BEST_KEY) || 0)}`, W * 0.645, 25 * U, 8, '#bdeeff');
+  const hudLeft = 118 * U;
+  const hudCol = (W - 106 * U - hudLeft) / 4;
+  const hudX = (i) => hudLeft + hudCol * (i + 0.5);
+  const hudScore = Math.floor(salieriRunner.score);
+  const hudBest = Number(best['escape-salieri'] || 0);
+  const beating = hudBest > 0 && hudScore > hudBest;
+  text(en ? 'POINTS' : 'PUNTOS', hudX(0), 16 * U, 6.5, '#d8d8ee');
+  text(String(hudScore), hudX(0), 33 * U, 13, '#ffe45d');
+  text(en ? 'PHASE' : 'FASE', hudX(1), 16 * U, 6.5, '#d8d8ee');
+  text(String(salieriRunner.phase), hudX(1), 33 * U, 14 + 5 * Math.max(0, salieriRunner.phaseFlash), '#7deaff');
+  text(en ? 'BEST' : 'RÉCORD', hudX(2), 16 * U, 6.5, beating ? '#ffe45d' : '#d8d8ee');
+  text(String(Math.max(hudBest, hudScore)), hudX(2), 33 * U, 13, beating ? '#ffe45d' : '#bdeeff');
+  text(`♪ ${salieriRunner.notes}`, hudX(3), 19 * U, 8.5, '#fff');
+  text(`⏱ ${formatRunTime(salieriRunner.time)}`, hudX(3), 34 * U, 8.5, '#fff');
   panel(W - 111 * U, 45 * U, 105 * U, 21 * U, 0.9);
-  for (let i = 0; i < 5; i++) {
-    text('♪', (W - 102 * U) + i * 19 * U, 60 * U, 15, i < salieriRunner.lives ? '#ffe45d' : '#615a72');
+  text(en ? 'LIVES' : 'VIDAS', W - 102 * U, 59 * U, 9.5, '#fff', 'left');
+  for (let i = 0; i < 3; i++) {
+    text('♥\uFE0E', W - 57 * U + i * 19 * U, 61 * U, 16, i < salieriRunner.lives ? '#ff5d7a' : '#615a72');
   }
-  text(salieriRunner.lives >= 5 ? 'VIDAS AL MÁXIMO' : `Próxima vida: ${salieriRunner.nextLifeScore} puntos`,
-    13 * U, H - 7 * U, 7.5, '#fff0b2', 'left');
-  if (salieriRunner.shieldCharges > 0) text('ESCUDO MUSICAL', W * 0.82, H * 0.34, 7.5, '#7deaff');
   button(muted ? '🔇' : '🔊', W - 99 * U, 8 * U, 35 * U, 30 * U, toggleMute, '#4356a3', 12);
   button(salieriRunner.paused ? '▶' : 'Ⅱ', W - 54 * U, 8 * U, 38 * U, 30 * U,
     () => salieriRunner.togglePause(), '#e85c5c', 13);
@@ -8205,6 +8702,8 @@ function setupAppLifecycle() {
     else resumeApp();
   });
   window.addEventListener('pagehide', () => suspendApp('pagehide'));
+  // Volver con «atrás» desde Ritmo Sinfónico: se recarga para leer los puntos y récords que guardó esa página.
+  window.addEventListener('pageshow', (event) => { if (event.persisted && window.location.hash === '#menu') window.location.reload(); });
   window.addEventListener('pageshow', (event) => { if (event.persisted || !document.hidden) resumeApp(); });
   document.addEventListener('freeze', () => suspendApp('freeze'));
   document.addEventListener('resume', () => { if (!document.hidden) resumeApp(); });

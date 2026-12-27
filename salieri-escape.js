@@ -1,34 +1,62 @@
 import { t, getLang } from './i18n.js';
+import { PATTERNS, PatternPicker, buildPattern } from './salieri-patrones.js';
 const L = (es, en) => (getLang() === 'en' ? en : es);
 // ---------- Runner infinito: progresión por fases ----------
 // Una fase dura PHASE_LENGTH segundos; las fases se generan sin fin.
 export const PHASE_LENGTH = 40;
-// Dificultad continua: 0–20 s accesible, 20–45 s transición, desde 45 s desafío alto que sigue creciendo.
-const EASY_UNTIL = 20;
-const HARD_FROM = 45;
-// Velocidad (px por unidad de escala/s): suave al inicio, sube más tras 20 s y se acerca a un tope.
-const SPEED_START = 175;
-const SPEED_EASY_END = 190;
-const SPEED_MAX = 360; // límite de velocidad: nunca se supera
-const SPEED_CURVE = 150;
+// Qué patrones salen en cada fase y con qué probabilidad: salieri-patrones.js.
+const MID_FROM = 3 * PHASE_LENGTH; // empieza la fase 4
+const ADV_FROM = 7 * PHASE_LENGTH; // empieza la fase 8
+// Velocidad (px por unidad de escala/s) en puntos fijos [segundo, velocidad]; entre ellos sube en línea recta.
+const BOOST_FROM = 9 * PHASE_LENGTH;       // empieza la fase 10
+const LATE_BOOST_FROM = 20 * PHASE_LENGTH; // empieza la fase 21
+const SPEED_PHASE_9 = 312.8;               // velocidad al terminar la fase 9
+const SPEED_POINTS = [[0, 175], [MID_FROM, 225], [ADV_FROM, 300], [BOOST_FROM, SPEED_PHASE_9]];
+// Desde la fase 10, crecimiento compuesto y continuo: +5 % por fase hasta la 20 y +2 % por fase después.
+const BOOST_RATE = 1.05;
+const LATE_BOOST_RATE = 1.02;
+// Límite jugable: tope general y, en pantallas angostas, tiempo mínimo (s) que un obstáculo se ve antes de llegar.
+const SPEED_LIMIT = 620;
+const MIN_SIGHT = 0.5;
+// Por encima de esta velocidad crecen el margen horizontal de verificación y la precisión de las colisiones.
+const GAP_REF_SPEED = 360;
+// Paso máximo de la simulación: con pocos cuadros por segundo se subdivide, así el salto es igual en todo celular.
+const MAX_STEP = 1 / 50;
+const MAX_TRAVEL = GAP_REF_SPEED * MAX_STEP; // avance máximo de un obstáculo por paso: a más velocidad, pasos más finos
+const LIVES = 3; // toda partida empieza con tres vidas; no hay forma de ganar ni recuperar vidas
 // Tiempos de reacción (s) además del tiempo de vuelo del salto.
 const REACTION_GROUP = 0.38;       // entre grupos
-const REACTION_COMBO_START = 0.42; // dentro de una combinación, al empezar
 const REACTION_MIN = 0.3;          // mínimo absoluto razonable (límite de densidad)
-// Pausa mínima entre grupos (s): baja con la tensión hasta un piso.
-const GROUP_FLOOR_START = 2.2;
-const GROUP_FLOOR_MIN = 1.3;
-// Separación entre dos obstáculos de un racimo (en altos de jugador).
-const CLUSTER_GAP = 0.08;
-// Dificultad avanzada: generador por primitivas verificado con simulación física.
-const ADV_PHASE = 8;   // fases 1–7 sin cambios
-const HARD_PHASE = 15; // combinaciones complejas mucho más frecuentes
+// Respiro entre patrones: segundos desde que se aterriza hasta que llega el siguiente, en puntos [segundo, respiro].
+const LEAD_POINTS = [[0, 2.3], [MID_FROM, 1.7], [ADV_FROM, 0.8], [12 * PHASE_LENGTH, 0.64], [20 * PHASE_LENGTH, 0.42]];
+const SEE_TIME = 0.22;     // un obstáculo debe verse al menos este tiempo antes de que haga falta tocar
+const MIN_MARGIN = 0.1;    // variación mínima tolerada en el momento del toque (s)
+const PLAN_BUDGET = 6;     // ms de cálculo por patrón, para celulares modestos
+const ADV_PHASE = 8;       // obstáculos triples y combinaciones
+const SEQUENCE_PHASE = 13; // secuencias variadas y menos tiempo de reacción
+const EXPERT_PHASE = 21;   // dificultad avanzada sin fin
+const PLAN_STEP = 1 / 60;
+const DOUBLE_DELAYS = [0.1, 0.17, 0.24, 0.31, 0.38, 0.45, 0.52]; // momentos posibles del segundo salto
+const lerp = (from, to, k) => from + (to - from) * k;
 // Salieri: intervalo entre apariciones (s) que se acorta por fase hasta un mínimo.
 const SALIERI_GAP_START = 46;
 const SALIERI_GAP_MIN = 24;
-const speedFor = (time) => (time < EASY_UNTIL
-  ? SPEED_START + (SPEED_EASY_END - SPEED_START) * (time / EASY_UNTIL)
-  : Math.min(SPEED_MAX, SPEED_EASY_END + (SPEED_MAX - SPEED_EASY_END) * (1 - Math.exp(-(time - EASY_UNTIL) / SPEED_CURVE))));
+const interpolate = (points, time) => {
+  for (let i = 1; i < points.length; i += 1) {
+    const [t0, v0] = points[i - 1];
+    const [t1, v1] = points[i];
+    if (time < t1) return lerp(v0, v1, Math.max(0, time - t0) / (t1 - t0));
+  }
+  return points[points.length - 1][1];
+};
+export const speedFor = (time) => {
+  if (time >= BOOST_FROM) {
+    const early = (Math.min(time, LATE_BOOST_FROM) - BOOST_FROM) / PHASE_LENGTH;
+    const late = Math.max(0, time - LATE_BOOST_FROM) / PHASE_LENGTH;
+    return Math.min(SPEED_LIMIT, SPEED_PHASE_9 * BOOST_RATE ** early * LATE_BOOST_RATE ** late);
+  }
+  return interpolate(SPEED_POINTS, time);
+};
 const OBSTACLES = ['low-stand', 'high-stand', 'violin-case', 'cello-case', 'bench', 'drum', 'sheet-pile', 'rolling-case', 'flying-sheets'];
 const STAGE_NAMES = ['ESCUELA DE MÚSICA', 'TEATRO CLÁSICO', 'VIENA MUSICAL', 'GRAN CONCIERTO'];
 const STAGE_COLORS = ['#16a67b', '#e15357', '#ed9e49', '#8173ee'];
@@ -107,8 +135,7 @@ export class SalieriEscapeGame {
     this.notes = 0;
     this.score = 0;
     this.bonusScore = 0;
-    this.lives = 3;
-    this.nextLifeScore = 500;
+    this.lives = LIVES;
     this.dodges = 0;
     this.appearances = 0;
     this.salieriChallengesCleared = 0;
@@ -119,8 +146,6 @@ export class SalieriEscapeGame {
     this.postAllyVisits = 0;
     this.allyDialogOpen = false;
     this.allyDialogPage = 0;
-    this.shieldCharges = 0;
-    this.shieldTimer = 0;
     this.slowTimer = 0;
     this.allyHelpTimer = 0;
     this.salieriChallengeId = 0;
@@ -152,15 +177,16 @@ export class SalieriEscapeGame {
     this.particles ||= [];
     this.particles.length = 0;
     this.specialObstacleQueue = [];
-    this.obstaclePatternQueue = [];
-    this.lastObstaclePattern = '';
     this.lastObstacleKind = '';
-    this.recentPatterns ||= [];
-    this.recentPatterns.length = 0;
+    this.patternPicker ||= new PatternPicker();
+    this.patternPicker.reset();
     this.advReadyAt = 0;
-    this.advAfterSpecial = false;
-    this.intenseWave = false;
-    this.waveTimer = 0;
+    this.advAfterSpecial = true; // tras un desafío con guion, el próximo patrón espera a que pase su último obstáculo
+    this.advBurst = 0;
+    this.advChallenge = null;
+    this.lastAdvPlan = null;
+    this.jumpBuffer = 0;
+    this.phaseFlash = 0;
     this.difficultyStage = 0;
     this.phase = 1;
     this.prevSceneIndex = 0;
@@ -238,6 +264,7 @@ export class SalieriEscapeGame {
       this.emit('double-jump');
       return true;
     }
+    this.jumpBuffer = 0.12; // un toque apenas antes de aterrizar no se pierde
     return false;
   }
 
@@ -259,12 +286,12 @@ export class SalieriEscapeGame {
     return this.paused;
   }
 
-  spawnObstacle(kind, x = null, yOffset = 0, challengeId = null) {
+  spawnObstacle(kind, x = null, yOffset = 0, challengeId = null, size = 1) {
     const { groundY, playerH, scale } = this.dimensions(this._width, this._height);
     const obstacleKind = kind || OBSTACLES[Math.floor(Math.random() * OBSTACLES.length)];
     const [widthFactor, heightFactor] = OBSTACLE_SHAPES[obstacleKind] || OBSTACLE_SHAPES['low-stand'];
-    const width = playerH * widthFactor;
-    const height = playerH * heightFactor;
+    const width = playerH * widthFactor * size;
+    const height = playerH * heightFactor * size;
     const obstacle = this.obstaclePool.pop() || {};
     const isAerialSheet = obstacleKind === 'flying-sheets';
     Object.assign(obstacle, {
@@ -277,6 +304,7 @@ export class SalieriEscapeGame {
       hit: false,
       challengeId,
       rotation: 0,
+      adv: false,
     });
     this.obstacles.push(obstacle);
     this.collectibles.forEach((item) => {
@@ -287,10 +315,18 @@ export class SalieriEscapeGame {
     return obstacle;
   }
 
+  // Velocidad efectiva (px/s): la de la fase, sin superar lo que esta pantalla permite ver a tiempo.
+  // El límite por pantalla nunca baja de la velocidad de la fase 9, así que las fases 1–9 no cambian.
+  targetSpeed(time = this.time) {
+    const { playerX, playerW, scale } = this.dimensions(this._width, this._height);
+    const sightLimit = (this._width - playerX - playerW * 0.82) / scale / MIN_SIGHT;
+    return Math.min(speedFor(time), Math.max(SPEED_PHASE_9, sightLimit)) * scale;
+  }
+
   // Física real del salto (misma que jump()/update()): sirve para garantizar que todo sea esquivable.
   jumpPhysics() {
     const { playerH, playerW, scale } = this.dimensions(this._width, this._height);
-    const speed = Math.max(1, this.currentSpeed || speedFor(this.time) * scale);
+    const speed = Math.max(1, this.currentSpeed || this.targetSpeed());
     const gravity = 1650 * scale;
     const jumpImpulse = Math.max(530 * scale, this._height * 2.55);
     return { playerH, playerW, speed, gravity, jumpImpulse, airtime: (2 * jumpImpulse) / gravity };
@@ -305,305 +341,207 @@ export class SalieriEscapeGame {
     return airtime + Math.max(REACTION_MIN, reaction) + w / speed;
   }
 
-  // ¿Dos obstáculos bajos pegados se pueden saltar con un único salto simple? (margen del 25 %)
-  clusterFits(totalWidth) {
-    const { playerH, playerW, speed, gravity, jumpImpulse } = this.jumpPhysics();
-    const apex = (jumpImpulse * jumpImpulse) / (2 * gravity);
-    const clearH = playerH * 0.5;
-    if (apex <= clearH) return false;
-    const timeAbove = 2 * Math.sqrt((2 * (apex - clearH)) / gravity);
-    return playerW * 0.8 + totalWidth <= speed * timeAbove * 0.75;
-  }
-
-  // Tensión continua 0..1: 0 los primeros 20 s, sube hasta 0,55 a los 45 s y luego tiende a 1.
-  tension() {
-    const t = this.time;
-    if (t < EASY_UNTIL) return 0;
-    if (t < HARD_FROM) return ((t - EASY_UNTIL) / (HARD_FROM - EASY_UNTIL)) * 0.55;
-    return Math.min(1, 0.55 + 0.45 * (1 - Math.exp(-(t - HARD_FROM) / 110)));
-  }
-
-  pickKind(band, exclude) {
-    let choices = OBSTACLE_BANDS[band].filter((kind) => kind !== exclude);
-    if (!choices.length) choices = OBSTACLE_BANDS[band];
-    return choices[Math.floor(Math.random() * choices.length)];
-  }
-
-  chooseObstaclePattern() {
-    const k = this.tension();
-    const recovering = k > 0 && !this.intenseWave;
-    const bands = ['low'];
-    if (k > 0.08) bands.push('medium');
-    if (k > 0.3) bands.push('high');
-    const randomBand = () => bands[Math.floor(Math.random() * bands.length)];
-
-    // Tamaño del grupo: 1 al principio; combinaciones de 2–4 según tensión y oleada.
-    let count = 1;
-    if (!recovering && k > 0.12) {
-      const r = Math.random();
-      const burst = this.intenseWave ? 1 : 0.6;
-      const pQuad = k > 0.8 ? 0.12 * burst : 0;
-      const pTriple = k > 0.5 ? (0.12 + 0.18 * k) * burst : 0;
-      const pPair = (0.12 + 0.42 * k) * burst;
-      if (r < pQuad) count = 4;
-      else if (r < pQuad + pTriple) count = 3;
-      else if (r < pQuad + pTriple + pPair) count = 2;
-    }
-
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-      const items = [];
-      let prev = this.lastObstacleKind;
-      for (let i = 0; i < count; i += 1) {
-        const kind = this.pickKind(randomBand(), prev);
-        // Recorrido dentro de la combinación: más rápido cuanto mayor la tensión, con variación.
-        const reaction = REACTION_COMBO_START - (REACTION_COMBO_START - REACTION_MIN) * k + Math.random() * 0.12;
-        items.push({ kind, challengeId: null, reaction, attach: false });
-        prev = kind;
-      }
-      // Racimo: dos obstáculos bajos pegados que se saltan juntos (solo si la física lo permite).
-      if (this.time > HARD_FROM && !recovering && Math.random() < 0.12 + 0.2 * k) {
-        const a = this.pickKind('low', prev);
-        const b = this.pickKind('low', a);
-        const { playerH } = this.jumpPhysics();
-        const [wa] = OBSTACLE_SHAPES[a];
-        const [wb] = OBSTACLE_SHAPES[b];
-        const span = playerH * (wa + wb + CLUSTER_GAP);
-        if (this.clusterFits(span)) {
-          const pos = Math.floor(Math.random() * (items.length + 1));
-          items.splice(pos, 0,
-            { kind: a, challengeId: null, reaction: REACTION_COMBO_START, attach: false },
-            { kind: b, challengeId: null, reaction: REACTION_COMBO_START, attach: true });
-        }
-      }
-      const signature = items.map((it) => `${it.kind}${it.attach ? '+' : ''}`).join('>');
-      if (!this.recentPatterns.includes(signature)) {
-        this.recentPatterns.push(signature);
-        if (this.recentPatterns.length > 4) this.recentPatterns.shift();
-        this.lastObstaclePattern = signature;
-        this.lastObstacleKind = items[items.length - 1].kind;
-        return items;
-      }
-    }
-    const fallbackKind = this.pickKind('low', this.lastObstacleKind);
-    this.lastObstaclePattern = `fallback:${fallbackKind}`;
-    this.lastObstacleKind = fallbackKind;
-    return [{ kind: fallbackKind, challengeId: null }];
-  }
-
-  // `next` es el siguiente elemento de la secuencia (si la hay); `lastWidth` el ancho ocupado recién creado.
-  nextObstacleDelay(sequenceContinues = false, next = null, lastWidth = null) {
-    const k = this.tension();
-    if (sequenceContinues) {
-      const reaction = next?.reaction ?? REACTION_GROUP;
-      return this.safeObstacleDelay(reaction, lastWidth) * (1.0 + Math.random() * 0.1);
-    }
-    // Pausa entre grupos: amplia al inicio, cada vez más corta; tope de densidad por GROUP_FLOOR.
-    let extra = 2.05 - 0.9 * k + Math.random() * (0.65 - 0.35 * k);
-    if (k > 0) extra *= this.intenseWave ? 0.9 : 1.65; // oleada intensa / respiro
-    const floor = GROUP_FLOOR_START - (GROUP_FLOOR_START - GROUP_FLOOR_MIN) * k;
-    return Math.max(floor, this.safeObstacleDelay(REACTION_GROUP, lastWidth) * extra);
-  }
-
   // =====================================================================
-  // DIFICULTAD AVANZADA (fase 8 en adelante). Las fases 1–7 no pasan por aquí.
-  // Cada grupo se arma con primitivas (simples, pares, torres apiladas, techos
-  // bajo los que hay que correr, triples) y se acepta solo si un simulador con
-  // la física exacta del juego encuentra un plan de salto simple / doble salto
-  // con margen de tiempo humano. Si no, se descarta y se prueba otro.
+  // GENERADOR DE PATRONES (todas las fases). salieri-patrones.js elige y arma cada
+  // patrón; acá se crea solo si se encuentra una forma de pasarlo con la física exacta
+  // del salto y un margen de tiempo humano. La distancia entre patrones se mide desde
+  // el aterrizaje del anterior: ese es el tiempo de reacción.
   // =====================================================================
 
-  advSpec(kind, x, yOffset = 0) {
+  advSpec(kind, x, yOffset = 0, size = 1) {
     const { groundY, playerH } = this.dimensions(this._width, this._height);
     const [wf, hf] = OBSTACLE_SHAPES[kind];
-    const w = playerH * wf;
-    const h = playerH * hf;
+    const w = playerH * wf * size;
+    const h = playerH * hf * size;
     const y = groundY - h + yOffset - (kind === 'flying-sheets' ? playerH * 0.39 : 0);
-    return { kind, x, y, w, h, yOffset };
+    return { kind, x, y, w, h, yOffset, size };
   }
 
-  // Construye un grupo candidato con coordenadas x relativas (0 = frente del primero).
-  buildAdvancedCandidate(a, hard, intense) {
-    const { playerH: P } = this.dimensions(this._width, this._height);
-    const rnd = (lo, hi) => lo + Math.random() * (hi - lo);
-    const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
-    const lowKinds = OBSTACLE_BANDS.low;
-    const groundKinds = ['bench', 'sheet-pile', 'low-stand', 'violin-case', 'drum', 'rolling-case', 'high-stand', 'cello-case'];
-    const specs = [];
-    let cursor = 0;
-    const ground = (kind) => { const s = this.advSpec(kind, cursor); specs.push(s); cursor += s.w; return s; };
-    const sheetAt = (x, yOffset) => { const s = this.advSpec('flying-sheets', x, yOffset); specs.push(s); return s; };
-    const ceiling = () => {
-      // Techo de partituras: se pasa corriendo por debajo; un salto (sobre todo doble) choca.
-      const sh = P * OBSTACLE_SHAPES['flying-sheets'][1];
-      const yOffset = -(0.98 * P + 0.96 * sh) + (sh + 0.39 * P); // fondo de la caja sobre la cabeza
-      const pieces = 1 + (Math.random() < 0.35 + 0.4 * a ? 1 : 0) + (hard && Math.random() < 0.4 ? 1 : 0);
-      for (let i = 0; i < pieces; i += 1) { const s = sheetAt(cursor, yOffset); cursor += s.w * 0.92; }
-    };
-    const stack = (levels) => {
-      const g = ground(pick(lowKinds));
-      let top = g.y + g.h * 0.08;
-      for (let i = 0; i < levels; i += 1) {
-        const tmp = this.advSpec('flying-sheets', 0, 0);
-        const y = top - tmp.h;
-        const yOffset = y - tmp.y;
-        const s = sheetAt(g.x + (g.w - tmp.w) / 2, yOffset);
-        top = s.y + s.h * 0.1;
+  // Altura del salto cuadro a cuadro (simple y con cada doble salto posible), con la misma cuenta que step().
+  jumpTables() {
+    const H = this._height;
+    if (this._jumpTables?.H === H) return this._jumpTables;
+    const scale = H / 225;
+    const g = 1650 * scale;
+    const v1 = Math.max(530 * scale, H * 2.55);
+    const v2 = Math.max(480 * scale, H * 2.32);
+    const build = (delay) => {
+      const second = delay === null ? -1 : Math.round(delay / PLAN_STEP);
+      const heights = [0];
+      let y = 0; let v = v1;
+      for (let i = 0; i < 300; i += 1) {
+        if (i === second) v = v2;
+        v -= g * PLAN_STEP;
+        y += v * PLAN_STEP;
+        heights.push(Math.max(0, y));
+        if (y <= 0) break;
       }
+      return Float32Array.from(heights);
     };
-    const gapIn = () => { cursor += P * rnd(0.25, 2.4 - 0.9 * a); };
-    const gapBetween = () => { cursor += P * rnd(2.0 - 0.9 * a, 3.8 - 1.4 * a); };
-
-    const prims = [
-      ['single', 3],
-      ['pair', 2 + 2 * a],
-      ['stack', 1.5 + a],
-      ['ceiling', 1.3 + a],
-      ['ceilCombo', (1 + 2 * a) * (hard ? 2 : 1)],
-    ];
-    if (this.phase >= 11) prims.push(['triple', (1 + 2 * a) * (hard ? 2.2 : 1)]);
-    if (this.phase >= 12) prims.push(['tower', (0.6 + a) * (hard ? 2 : 1)]);
-    const total = prims.reduce((s, p) => s + p[1], 0);
-    const choosePrim = () => {
-      let r = Math.random() * total;
-      for (const [id, w] of prims) { r -= w; if (r <= 0) return id; }
-      return 'single';
-    };
-
-    let count = 1;
-    if (intense) {
-      count = 2 + (Math.random() < a ? 1 : 0) + (hard && Math.random() < 0.55 ? 1 : 0) + (this.phase >= 20 && Math.random() < 0.4 ? 1 : 0);
-    } else if (Math.random() < 0.3 + 0.3 * a) count = 2;
-
-    const ids = [];
-    for (let i = 0; i < count; i += 1) {
-      if (i > 0) gapBetween();
-      const id = choosePrim();
-      ids.push(id);
-      if (id === 'single') ground(pick(groundKinds));
-      else if (id === 'pair') { ground(pick(groundKinds)); gapIn(); ground(pick(groundKinds)); }
-      else if (id === 'triple') { ground(pick(lowKinds)); gapIn(); ground(pick(groundKinds)); gapIn(); ground(pick(lowKinds)); }
-      else if (id === 'stack') stack(1);
-      else if (id === 'tower') stack(2);
-      else if (id === 'ceiling') ceiling();
-      else if (id === 'ceilCombo') {
-        if (Math.random() < 0.5) { ground(pick(lowKinds)); cursor += P * rnd(0.9, 2.2); ceiling(); }
-        else { ceiling(); cursor += P * rnd(0.4, 1.4); ground(pick(lowKinds)); }
-      }
-    }
-    return { specs, signature: ids.join('>') };
+    this._jumpTables = { H, simple: build(null), doubles: DOUBLE_DELAYS.map(build) };
+    return this._jumpTables;
   }
 
-  // Simula un tramo: el jugador está en el suelo en `t0`, salta en `t1` (o nunca) y
-  // opcionalmente hace doble salto `d` segundos después. Devuelve el aterrizaje o el fin del grupo.
-  advSimulate(boxes, ctx, t0, t1, d) {
-    const { groundTop, P, pW, playerX, speed, g, v1, v2, endT } = ctx;
-    const dt = 1 / 60;
-    let y = groundTop; let vy = 0; let jumped = false; let doubled = false;
-    const pbx = playerX + pW * 0.2; const pbw = pW * 0.62;
-    for (let t = t0; t < t0 + 3; t += dt) {
-      if (t1 !== null && !jumped && t >= t1) { vy = -v1; jumped = true; }
-      if (jumped && d !== null && !doubled && t >= t1 + d && y < groundTop) { vy = -v2; doubled = true; }
-      vy += g * dt; y += vy * dt;
-      let landed = false;
-      if (y >= groundTop) { y = groundTop; vy = 0; if (jumped) landed = true; }
-      const pby = y + P * 0.12; const pbh = P * 0.84;
-      const shift = speed * t;
-      for (let i = 0; i < boxes.length; i += 1) {
-        const b = boxes[i];
-        const bx = b.x - shift;
-        if (pbx < bx + b.w && pbx + pbw > bx && pby < b.y + b.h && pby + pbh > b.y) return null;
-      }
-      if (landed) return { t, done: t >= endT };
-      if (!jumped && t >= endT) return { t, done: true };
-      if (t1 !== null && !jumped && t > t1 + dt) return null;
-    }
-    return null;
-  }
-
-  // Planificador codicioso: tramo por tramo busca el aterrizaje más temprano con una
-  // ventana de al menos 3 instantes válidos seguidos (~0,1 s de margen). Prueba primero
-  // salto simple y, solo si no alcanza, doble salto.
-  advPlan(specs, baseX, readyT) {
+  // Busca una forma de pasar la figura. `ready`: segundos hasta que el jugador está libre en el suelo;
+  // `ground`: apoyo mínimo entre saltos; `margin`: cuánto puede variar el momento del toque.
+  // `speed`: velocidad media prevista (px/s); `allowDouble`: si se aceptan soluciones con doble salto.
+  // Devuelve null si no hay ninguna forma con ese margen.
+  planFigure(specs, baseX, ready, ground, margin, speed, allowDouble) {
     const { groundY, playerH: P, playerW: pW, playerX, scale } = this.dimensions(this._width, this._height);
-    const speed = Math.max(1, this.currentSpeed || speedFor(this.time) * scale);
-    const boxes = specs.map((s) => {
-      const pad = s.w * 0.1; const m = 2 * scale; // margen extra de seguridad
-      return { x: baseX + s.x + pad - m, y: s.y + s.h * 0.12 - m, w: s.w - pad * 2 + m * 2, h: s.h * 0.84 + m * 2 };
-    });
+    const tables = this.jumpTables();
+    const { simple } = tables;
+    const doubles = allowDouble ? tables.doubles : [];
     const pLeft = playerX + pW * 0.2;
-    const maxRight = Math.max(...boxes.map((b) => b.x + b.w));
-    const ctx = {
-      groundTop: groundY - P, P, pW, playerX, speed,
-      g: 1650 * scale, v1: Math.max(530 * scale, this._height * 2.55), v2: Math.max(480 * scale, this._height * 2.32),
-      endT: (maxRight - pLeft) / speed + 0.02,
-    };
-    const step = 1 / 30;
-    const doubles = [null, 0.12, 0.22, 0.32, 0.42, 0.52];
-    let t = 0; let earliest = readyT; let jumps = 0; let usedDouble = false;
-    for (let seg = 0; seg < 8; seg += 1) {
-      const run = this.advSimulate(boxes, ctx, t, null, null);
-      if (run?.done) return { ok: true, landT: Math.max(t, earliest - 0.2), jumps, usedDouble };
-      // Próxima caja que llega al jugador.
-      let arrive = Infinity;
-      for (const b of boxes) {
-        if (b.x + b.w - ctx.speed * t > pLeft) arrive = Math.min(arrive, (b.x - pLeft - pW * 0.62) / ctx.speed);
-      }
-      const from = Math.max(t + 0.12, earliest, arrive - 0.9);
-      const to = Math.max(from, arrive + 0.1);
-      let best = null;
-      for (const d of doubles) {
-        let streak = []; let found = null;
-        for (let t1 = from; t1 <= to; t1 += step) {
-          const r = this.advSimulate(boxes, ctx, t, t1, d);
-          if (r && r.t > arrive) {
-            streak.push(r);
-            if (streak.length >= 3) { const mid = streak[streak.length - 2]; if (!found || mid.t < found.t) found = mid; }
-          } else streak = [];
+    const pRight = playerX + pW * 0.82;
+    const sight = (this._width - pRight) / speed; // segundos que un obstáculo se ve antes de llegar
+    const safe = 2 * scale; // margen extra alrededor de cada obstáculo
+    const safeX = safe * Math.max(1, speed / scale / GAP_REF_SPEED); // en horizontal crece con la velocidad
+    let endT = 0;
+    const boxes = specs.map((s) => {
+      const left = baseX + s.x + s.w * 0.1 - safeX;
+      const right = baseX + s.x + s.w * 0.9 + safeX;
+      const box = {
+        tin: (left - pRight) / speed,
+        tout: (right - pLeft) / speed,
+        over: groundY - P * 0.04 - (s.y + s.h * 0.12 - safe), // altura mínima para pasar por encima
+        under: groundY - P * 0.88 - (s.y + s.h * 0.96 + safe), // altura máxima para pasar por debajo
+      };
+      endT = Math.max(endT, box.tout);
+      return box;
+    });
+    const flies = (table, t1) => {
+      const last = table.length - 1;
+      for (const box of boxes) {
+        const from = (box.tin - t1) / PLAN_STEP;
+        const to = (box.tout - t1) / PLAN_STEP;
+        if (to <= 0 || from >= last) continue;
+        const end = Math.min(last, Math.ceil(to));
+        for (let i = Math.max(0, Math.floor(from)); i <= end; i += 1) {
+          if (table[i] < box.over && table[i] > box.under) return false;
         }
-        if (found) { best = { ...found, d }; break; }
       }
-      if (!best) return { ok: false };
-      jumps += 1; if (best.d !== null) usedDouble = true;
-      t = best.t; earliest = t + 0.12;
-      if (best.done) return { ok: true, landT: t, jumps, usedDouble };
-    }
-    return { ok: false };
+      return true;
+    };
+    const need = Math.max(3, Math.round(margin / PLAN_STEP));
+    let nodes = 0;
+    const solve = (now) => {
+      let first = null;
+      for (const box of boxes) {
+        if (box.under < 0 && box.tout > now && (!first || box.tin < first.tin)) first = box;
+      }
+      if (!first) return { landT: Math.max(now, endT), moves: [] };
+      nodes += 1;
+      if (first.tin <= now || nodes > 24) return null;
+      // Ventanas de toque válidas: índice 0 = salto simple, 1..n = doble salto.
+      const runs = new Array(Math.max(1, doubles.length)).fill(0);
+      const options = [];
+      const duration = (table) => (table.length - 1) * PLAN_STEP;
+      const close = (k, t1) => {
+        if (runs[k] >= need) {
+          const table = k === 0 ? simple : doubles[k];
+          const delay = k === 0 ? null : DOUBLE_DELAYS[k - 1];
+          const start = t1 - runs[k] * PLAN_STEP;
+          const middle = start + ((runs[k] - 1) / 2) * PLAN_STEP;
+          options.push({ rank: k === 0 ? 0 : 2, at: middle, delay, land: middle + duration(table) });
+          if (k === 0) {
+            const early = start + ((need - 1) / 2) * PLAN_STEP;
+            options.push({ rank: 1, at: early, delay, land: early + duration(table) });
+          }
+        }
+        runs[k] = 0;
+      };
+      // Solo cuentan los toques posteriores a que el obstáculo se vea en pantalla el tiempo mínimo.
+      let t1 = Math.max(now + ground, first.tin - 1.2, first.tin - sight + SEE_TIME);
+      for (; t1 < first.tin; t1 += PLAN_STEP) {
+        const okSimple = t1 + duration(simple) > first.tout && flies(simple, t1);
+        if (okSimple) runs[0] += 1; else close(0, t1);
+        // El segundo toque también necesita margen: deben servir dos momentos vecinos.
+        let previous = false;
+        for (let k = 0; k < doubles.length; k += 1) {
+          const ok = t1 + duration(doubles[k]) > first.tout && flies(doubles[k], t1);
+          if (k > 0) { if (ok && previous) runs[k] += 1; else close(k, t1); }
+          previous = ok;
+        }
+      }
+      for (let k = 0; k < runs.length; k += 1) close(k, t1);
+      options.sort((x, y) => x.rank - y.rank || x.land - y.land);
+      for (const option of options.slice(0, 4)) {
+        const rest = solve(option.land);
+        if (rest) return { landT: rest.landT, moves: [{ at: option.at, delay: option.delay }, ...rest.moves] };
+      }
+      return null;
+    };
+    return solve(ready);
   }
 
-  spawnAdvancedGroup() {
-    const { playerH: P, playerW: pW, playerX, scale } = this.dimensions(this._width, this._height);
-    const speed = Math.max(1, this.currentSpeed || speedFor(this.time) * scale);
-    const a = Math.min(1, (this.phase - ADV_PHASE) / 12);
-    const hard = this.phase >= HARD_PHASE;
-    const intense = this.intenseWave || (hard && Math.random() < 0.35);
-    let tail = this._width + 20 * scale;
-    for (const o of this.obstacles) tail = Math.max(tail, o.x + o.w);
+  // Crea el próximo patrón. Devuelve false si en este momento no hay ninguno verificable (se reintenta enseguida).
+  spawnPattern() {
+    const { playerH, playerW: pW, playerX, scale } = this.dimensions(this._width, this._height);
+    const { speed: speedNow, airtime } = this.jumpPhysics();
+    // a: de 0 (hasta la fase 8) a 1 (fase 21). deep: sigue creciendo sin fin, cada vez más despacio, hacia 1.
+    const a = Math.max(0, Math.min(1, (this.phase - ADV_PHASE) / (EXPERT_PHASE - ADV_PHASE)));
+    const deep = this.phase > EXPERT_PHASE ? 1 - Math.exp(-(this.phase - EXPERT_PHASE) / 15) : 0;
+    const ground = lerp(0.2, 0.14, a);
+    const margin = lerp(0.18, 0.12, a) - 0.02 * deep;
     const pLeft = playerX + pW * 0.2;
-    // Respiros: entre grupos se agrega distancia extra en las oleadas tranquilas.
-    const restPx = speed * (intense ? Math.random() * 0.25 * (1 - a) : 0.9 + Math.random() * (1.1 - 0.5 * a));
-    const baseX = Math.max(this._width + 20 * scale, tail + P * (hard ? 1.6 : 2) + restPx);
-    let readyT = Math.max(0, this.advReadyAt - this.time);
-    if (this.advAfterSpecial) readyT = Math.max(readyT, (tail - pLeft) / speed + 0.45);
-    const started = performance.now();
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      if (attempt > 0 && performance.now() - started > 6) break; // presupuesto de CPU para móviles
-      const cand = this.buildAdvancedCandidate(a, hard, intense && attempt < 4);
-      if (this.recentPatterns.includes(cand.signature) && cand.signature.includes('>') && attempt < 3) continue;
-      const plan = this.advPlan(cand.specs, baseX, readyT);
-      if (!plan.ok) continue;
-      for (const s of cand.specs) this.spawnObstacle(s.kind, baseX + s.x, s.yOffset, null);
-      this.recentPatterns.push(cand.signature);
-      if (this.recentPatterns.length > 4) this.recentPatterns.shift();
-      this.advReadyAt = this.time + plan.landT + REACTION_MIN;
-      this.advAfterSpecial = false;
-      return;
+    const pRight = playerX + pW * 0.82;
+    let ready = Math.max(0, this.advReadyAt - this.time);
+    if (this.advAfterSpecial) {
+      for (const o of this.obstacles) ready = Math.max(ready, (o.x + o.w - pLeft) / speedNow + 0.45);
     }
-    // Respaldo siempre posible: un obstáculo bajo bien separado.
-    const s = this.advSpec(this.pickKind('low', this.lastObstacleKind), 0);
-    const x = baseX + speed * (readyT + 0.8);
-    this.spawnObstacle(s.kind, x, 0, null);
-    this.advReadyAt = this.time + (x + s.w - pLeft) / speed + 0.6;
+    // Ráfagas de patrones separadas por un respiro; el respiro se acorta pero nunca desaparece.
+    let lead = interpolate(LEAD_POINTS, this.time) - 0.07 * deep;
+    if (this.advBurst <= 0 && !this.advChallenge) {
+      this.advBurst = Math.round(lerp(3, 6, a) + 3 * deep + Math.random() * 2);
+      lead = Math.max(lead, lerp(1.35, 0.95, a));
+    }
+    lead *= 1 + Math.random() * 0.35;
+    // Velocidad media hasta que llegue el patrón: la carrera sigue acelerando mientras se acerca.
+    const speed = this.targetSpeed(this.time + (ready + lead) / 2);
+    const context = {
+      P: playerH, body: pW * 0.62, speed, unitSpeed: speed / scale, airtime, phase: this.phase, lastKind: this.lastObstacleKind,
+      spec: (kind, x, yOffset, size) => this.advSpec(kind, x, yOffset, size),
+    };
+
+    const started = performance.now();
+    // Prueba variantes del patrón pedido, cada una un poco más amable, hasta que una sea superable.
+    const tryPattern = (id, tries) => {
+      const [minJumps, maxJumps] = PATTERNS[id].jumps;
+      for (let i = 0; i < tries; i += 1) {
+        if (i > 2 && performance.now() - started > PLAN_BUDGET) return null;
+        const ease = i / (tries - 1);
+        const specs = buildPattern(id, { ...context, ease });
+        const baseX = Math.max(this._width + 20 * scale, pRight + speed * (ready + lead + 0.08 * i));
+        const plan = this.planFigure(specs, baseX, ready, ground, lerp(margin, MIN_MARGIN, ease), speed, id === 'H' && this.doubleJumpUnlocked);
+        if (plan && plan.moves.length >= minJumps && plan.moves.length <= maxJumps) return { id, specs, baseX, plan };
+      }
+      return null;
+    };
+    let result = null;
+    const failed = [];
+    while (!result && failed.length < 3) {
+      const id = this.patternPicker.choose(this.phase, failed);
+      if (!id) break;
+      result = tryPattern(id, 6);
+      if (!result) failed.push(id);
+    }
+    // Respaldo: el patrón más simple que no repita de más. Nunca se crea algo sin verificar.
+    result ||= tryPattern(this.patternPicker.isBlocked('A', this.phase) ? 'B' : 'A', 3);
+    if (!result) return false;
+    const { id, specs, baseX, plan } = result;
+    for (const s of specs) this.spawnObstacle(s.kind, baseX + s.x, s.yOffset, this.advChallenge?.id ?? null, s.size).adv = true;
+    this.lastObstacleKind = specs[specs.length - 1].kind;
+    this.patternPicker.accept(id);
+    this.advReadyAt = this.time + plan.landT;
     this.advAfterSpecial = false;
+    this.advBurst -= 1;
+    if (this.advChallenge) {
+      this.advChallenge.left -= 1;
+      if (this.advChallenge.left <= 0) this.advChallenge = null;
+    }
+    // Solo informativo: lo usa la prueba automática de tools/salieri-prueba.html.
+    this.lastAdvPlan = { id, phase: this.phase, at: this.time, moves: plan.moves };
+    return true;
   }
 
   spawnNotes() {
@@ -618,22 +556,7 @@ export class SalieriEscapeGame {
   }
 
   updateScore() {
-    this.score = Math.floor(this.distance) + this.notes * 15 + this.bonusScore;
-    while (this.score >= this.nextLifeScore) {
-      const threshold = this.nextLifeScore;
-      this.nextLifeScore += threshold < 1500 ? 500 : 1000;
-      if (this.lives < 5) {
-        this.lives += 1;
-        this.emit('life-reward', { lives: this.lives, threshold, reason: 'score' });
-      }
-    }
-  }
-
-  grantLife(reason) {
-    if (this.lives >= 5) return false;
-    this.lives += 1;
-    this.emit('life-reward', { lives: this.lives, reason });
-    return true;
+    this.score = Math.floor(this.distance) + this.notes * 15 + this.bonusScore; // sin tope
   }
 
   beginSalieriAppearance() {
@@ -734,10 +657,9 @@ export class SalieriEscapeGame {
     }
   }
 
+  // Salieri aliado ayuda con corcheas o tempo lento. Nunca da vidas ni evita que un choque reste una.
   chooseAllyHelp() {
     const options = ['notes'];
-    if (this.lives < 5) options.push('life');
-    if (this.shieldCharges === 0) options.push('shield');
     if (this.slowTimer <= 0) options.push('slow');
     return options[Math.floor(Math.random() * options.length)];
   }
@@ -747,13 +669,9 @@ export class SalieriEscapeGame {
     this.salieri.rewarded = true;
     this.salieriFriendlyVisits += 1;
     const help = this.chooseAllyHelp();
-    if (help === 'life') this.grantLife('salieri-ally');
-    else if (help === 'notes') {
+    if (help === 'notes') {
       this.notes += 5;
       this.updateScore();
-    } else if (help === 'shield') {
-      this.shieldCharges = 1;
-      this.shieldTimer = 12;
     } else if (help === 'slow') this.slowTimer = 3;
     this.nextSalieriAt = this.time + this.salieriGap();
     this.emit('salieri-help', { visits: this.salieriFriendlyVisits, help, lives: this.lives, notes: this.notes });
@@ -762,9 +680,13 @@ export class SalieriEscapeGame {
   performTrick() {
     if (this.salieri.friendly || this.salieri.triggered) return;
     this.salieri.triggered = true;
-    this.obstaclePatternQueue.length = 0;
-    this.specialObstacleQueue = this.salieri.pattern.map((kind) => ({ kind, challengeId: this.salieri.challengeId }));
-    this.spawnTimer = Math.max(this.spawnTimer, this.safeObstacleDelay() * 1.1);
+    if (this.phase >= ADV_PHASE && !this.salieri.encounter) {
+      // Fase 8+: el desafío de Salieri es una ráfaga de figuras avanzadas, sin respiros.
+      this.advChallenge = { id: this.salieri.challengeId, left: 3 + (this.phase >= SEQUENCE_PHASE ? 1 : 0) + (this.phase >= EXPERT_PHASE ? 1 : 0) };
+    } else {
+      this.specialObstacleQueue = this.salieri.pattern.map((kind) => ({ kind, challengeId: this.salieri.challengeId }));
+      this.spawnTimer = Math.max(this.spawnTimer, this.safeObstacleDelay() * 1.1);
+    }
     this.emit('challenge-start', {
       encounter: this.salieri.encounter,
       trick: this.salieri.trick,
@@ -776,13 +698,6 @@ export class SalieriEscapeGame {
   hitObstacle(obstacle) {
     if (this.invulnerable > 0 || obstacle.hit) return;
     obstacle.hit = true;
-    if (this.shieldCharges > 0 && this.shieldTimer > 0) {
-      this.shieldCharges = 0;
-      this.shieldTimer = 0;
-      this.invulnerable = 0.75;
-      this.emit('shield-block', { lives: this.lives });
-      return;
-    }
     if (this.salieri.active || obstacle.challengeId === this.salieri.challengeId) this.salieri.hit = true;
     this.lives = Math.max(0, this.lives - 1);
     this.invulnerable = 1.5;
@@ -801,11 +716,37 @@ export class SalieriEscapeGame {
     this.emit('finish', { won: this.won, score: this.score, distance: Math.floor(this.distance), notes: this.notes, dodges: this.dodges, appearances: this.appearances, runId: this.runId });
   }
 
-  update(dt, width, height) {
+  // Si cambia el tamaño de pantalla en plena carrera (barras de Android, giro), todo conserva su lugar relativo.
+  syncViewport(width, height) {
+    const oldW = this._width;
+    const oldH = this._height;
+    if (oldW === width && oldH === height) return;
     this._width = width;
     this._height = height;
+    if (!oldW || !oldH || !width || !height || this.playerY === null) return;
+    const before = this.dimensions(oldW, oldH);
+    const after = this.dimensions(width, height);
+    const k = after.scale / before.scale;
+    const mapX = (x) => after.playerX + (x - before.playerX) * k;
+    const mapY = (y) => after.groundY + (y - before.groundY) * k;
+    this.playerY = after.groundY - after.playerH - (before.groundY - before.playerH - this.playerY) * k;
+    this.playerVy *= k;
+    this.obstacles.forEach((o) => { o.x = mapX(o.x); o.y = mapY(o.y); o.w *= k; o.h *= k; });
+    this.collectibles.forEach((c) => { c.x = mapX(c.x); c.y = mapY(c.y); c.r *= k; });
+    this.particles.length = 0;
+    this.dust.length = 0;
+  }
+
+  update(dt, width, height) {
+    this.syncViewport(width, height);
+    const total = Math.min(0.05, Math.max(0, dt));
+    const maxStep = Math.min(MAX_STEP, MAX_TRAVEL / speedFor(this.time));
+    const steps = Math.max(1, Math.ceil(total / maxStep - 1e-6));
+    for (let i = 0; i < steps; i += 1) this.step(total / steps, width, height);
+  }
+
+  step(dt, width, height) {
     if (this.paused || this.allyDialogOpen || !width || !height) return;
-    dt = Math.min(0.05, Math.max(0, dt));
     if (this.finished) {
       if (this.won) this.retreatTime += dt;
       return;
@@ -821,9 +762,11 @@ export class SalieriEscapeGame {
     this.tempoMessageTimer = Math.max(0, this.tempoMessageTimer - dt);
     this.windTimer = Math.max(0, this.windTimer - dt);
     this.speedSurgeTimer = Math.max(0, this.speedSurgeTimer - dt);
-    this.shieldTimer = Math.max(0, this.shieldTimer - dt);
     this.slowTimer = Math.max(0, this.slowTimer - dt);
-    if (this.shieldTimer <= 0) this.shieldCharges = 0;
+    this.jumpBuffer = Math.max(0, this.jumpBuffer - dt);
+    this.phaseFlash = Math.max(0, this.phaseFlash - dt);
+    // Tempo lento: frena toda la escena por igual (también el salto), así lo que era superable lo sigue siendo.
+    if (this.slowTimer > 0) dt *= 0.72;
     if (!this.salieri.active && this.salieri.exitTime > 0) this.salieri.exitTime = Math.max(0, this.salieri.exitTime - dt);
     this.time += dt;
     // Fases infinitas: cada fase rota el escenario (cíclico) y endurece la generación.
@@ -837,23 +780,16 @@ export class SalieriEscapeGame {
         this.sceneChangedAt = this.time;
       }
       const salieriSoon = !this.salieri.active && Number.isFinite(this.nextSalieriAt) && this.nextSalieriAt - this.time < 12;
-      this.tempoMessage = salieriSoon
-        ? L(`¡Fase ${newPhase}! · ¡Salieri se acerca!`, `Phase ${newPhase}! · Salieri is coming!`)
-        : L(`¡Fase ${newPhase}!`, `Phase ${newPhase}!`);
+      const news = {
+        4: L('¡Sube el tempo!', 'Tempo up!'),
+        [ADV_PHASE]: L('¡Obstáculos triples!', 'Triple obstacles!'),
+        [SEQUENCE_PHASE]: L('¡Nuevas secuencias!', 'New sequences!'),
+        [EXPERT_PHASE]: L('¡Nivel virtuoso!', 'Virtuoso level!'),
+      }[newPhase] || (salieriSoon ? L('¡Salieri se acerca!', 'Salieri is coming!') : '');
+      this.tempoMessage = L(`¡Fase ${newPhase}!`, `Phase ${newPhase}!`) + (news ? ` · ${news}` : '');
       this.tempoMessageTimer = 2.4;
+      this.phaseFlash = 1.1;
       this.emit('phase', { phase: newPhase });
-    }
-
-    // Oleadas silenciosas: ráfagas de concentración alternadas con respiros cortos (sin carteles).
-    if (this.time >= EASY_UNTIL) {
-      this.waveTimer -= dt;
-      if (this.waveTimer <= 0) {
-        const k = this.tension();
-        this.intenseWave = !this.intenseWave;
-        this.waveTimer = this.intenseWave
-          ? 5 + 4 * k + Math.random() * 3
-          : 4 - 1.5 * k + Math.random() * 1.5;
-      }
     }
 
     // Etapa de patrones (0–4) para las tablas existentes; el mensaje visible es el de la fase.
@@ -863,9 +799,8 @@ export class SalieriEscapeGame {
       this.difficultyStage = nextPhase;
       this.emit('stage', { stage: nextPhase, playbackRate: Math.min(1.22, 1 + nextPhase * 0.045) });
     }
-    const baseSpeed = speedFor(this.time) * scale;
-    let speed = baseSpeed * (this.speedSurgeTimer > 0 ? 1.06 : 1);
-    if (this.slowTimer > 0) speed *= 0.72;
+    const baseSpeed = this.targetSpeed();
+    const speed = baseSpeed * (this.speedSurgeTimer > 0 ? 1.06 : 1);
     this.currentSpeed = speed;
     this.distance += speed * dt * 0.05 / scale;
     this.updateScore();
@@ -890,6 +825,7 @@ export class SalieriEscapeGame {
             r: (1.6 + Math.random() * 1.8) * scale, life: 0.45, max: 0.45,
           });
         }
+        if (this.jumpBuffer > 0) { this.jumpBuffer = 0; this.jump(); }
       }
     } else this.grounded = false;
 
@@ -929,36 +865,22 @@ export class SalieriEscapeGame {
     }
 
     this.spawnTimer -= dt;
-    if (this.spawnTimer <= 0 && this.phase >= ADV_PHASE && !this.specialObstacleQueue.length) {
-      // Fase 8+: grupos verificados; el próximo se genera cuando la cola del anterior entra en pantalla.
-      this.spawnAdvancedGroup();
-      let tail = 0;
-      for (const o of this.obstacles) tail = Math.max(tail, o.x + o.w);
-      this.spawnTimer = Math.max(0.3, (tail - width) / Math.max(1, speed));
-    } else if (this.spawnTimer <= 0 && this.phase >= ADV_PHASE && this.obstacles.some((o) => o.x + o.w > width - speed * this.safeObstacleDelay())) {
-      this.spawnTimer = 0.2; // desafío de Salieri: espera a que el grupo avanzado entre en pantalla
+    if (this.spawnTimer <= 0 && !this.specialObstacleQueue.length) {
+      // Patrones verificados; el próximo se prepara medio segundo antes de que entre la cola del anterior.
+      if (this.spawnPattern()) {
+        let tail = 0;
+        for (const o of this.obstacles) tail = Math.max(tail, o.x + o.w);
+        this.spawnTimer = Math.max(0.05, (tail - width) / Math.max(1, speed) - 0.5);
+      } else this.spawnTimer = 0.25;
+    } else if (this.spawnTimer <= 0 && this.obstacles.some((o) => o.adv && o.x + o.w > width - speed * this.safeObstacleDelay())) {
+      this.spawnTimer = 0.2; // desafío de Salieri: espera a que el último patrón entre en pantalla
     } else if (this.spawnTimer <= 0) {
-      if (this.phase >= ADV_PHASE) this.advAfterSpecial = true;
-      const special = this.specialObstacleQueue.length ? this.specialObstacleQueue.shift() : null;
-      if (!special && !this.obstaclePatternQueue.length) this.obstaclePatternQueue = this.chooseObstaclePattern();
-      const next = special || this.obstaclePatternQueue.shift();
-      if (next) {
-        // Variación de altura solo hacia abajo en las partituras voladoras (nunca más difícil de saltar).
-        const yOff = next.kind === 'flying-sheets' && !special ? playerH * Math.random() * 0.12 : 0;
-        const first = this.spawnObstacle(next.kind, null, yOff, next.challengeId || null);
-        let occupied = first.w;
-        // Racimo: el segundo obstáculo sale pegado al primero (verificado con clusterFits).
-        if (!special && this.obstaclePatternQueue[0]?.attach) {
-          const partner = this.obstaclePatternQueue.shift();
-          const second = this.spawnObstacle(partner.kind, first.x + first.w + playerH * CLUSTER_GAP, 0, null);
-          occupied = second.x + second.w - first.x + playerH * 0.3;
-        }
-        const sequenceContinues = this.specialObstacleQueue.length > 0 || this.obstaclePatternQueue.length > 0;
-        const upcoming = special ? null : this.obstaclePatternQueue[0];
-        this.spawnTimer = this.nextObstacleDelay(sequenceContinues, upcoming, occupied);
-      } else {
-        this.spawnTimer = this.safeObstacleDelay() * (1.55 + Math.random() * 0.5);
-      }
+      this.advAfterSpecial = true;
+      const next = this.specialObstacleQueue.shift();
+      const first = this.spawnObstacle(next.kind, null, 0, next.challengeId || null);
+      this.spawnTimer = this.specialObstacleQueue.length
+        ? this.safeObstacleDelay(REACTION_GROUP, first.w) * (1 + Math.random() * 0.1)
+        : 0.3;
     }
     this.noteTimer -= dt;
     if (this.noteTimer <= 0) {
@@ -1021,7 +943,7 @@ export class SalieriEscapeGame {
         this.salieri.exitTime = 0.62;
       } else {
         const challengeId = this.salieri.challengeId;
-        const hasQueuedHazards = this.specialObstacleQueue.some((item) => item.challengeId === challengeId);
+        const hasQueuedHazards = this.advChallenge?.id === challengeId || this.specialObstacleQueue.some((item) => item.challengeId === challengeId);
         const hasOnscreenHazards = this.obstacles.some((obstacle) => obstacle.challengeId === challengeId && !obstacle.passed && !obstacle.hit);
         if (!hasQueuedHazards && !hasOnscreenHazards) {
           this.resolveSalieriChallenge();
@@ -1364,11 +1286,25 @@ export class SalieriEscapeGame {
     })[this.salieri.trick] || '¡No tan rápido!';
   }
 
+  // Cambio de fase: un barrido de luz dorada que cruza la pantalla sin tapar los obstáculos ni frenar la carrera.
+  drawPhaseSweep(ctx, width, height) {
+    if (this.phaseFlash <= 0) return;
+    const k = 1 - this.phaseFlash / 1.1;
+    const band = width * 0.36;
+    const x = -band + (width + band) * k;
+    const light = ctx.createLinearGradient(x, 0, x + band, 0);
+    light.addColorStop(0, 'rgba(255,228,93,0)');
+    light.addColorStop(0.5, 'rgba(255,228,93,0.3)');
+    light.addColorStop(1, 'rgba(255,228,93,0)');
+    ctx.fillStyle = light;
+    ctx.fillRect(x, 0, band, height);
+  }
+
   draw(ctx, width, height, scale, now) {
-    this._width = width;
-    this._height = height;
+    this.syncViewport(width, height);
     this.drawBackground(ctx, width, height, now);
     this.drawTrack(ctx, width, height, scale);
+    this.drawPhaseSweep(ctx, width, height);
     this.drawNotes(ctx, scale, now);
     this.obstacles.forEach((obstacle) => this.drawObstacle(ctx, obstacle, scale, now));
     this.drawPlayer(ctx, width, height, now);
@@ -1389,9 +1325,13 @@ export class SalieriEscapeGame {
       ctx.save();
       ctx.globalAlpha = Math.min(1, this.tempoMessageTimer * 1.4);
       ctx.fillStyle = 'rgba(20,20,53,0.76)';
-      ctx.beginPath(); ctx.roundRect(width * 0.34, height * 0.24, width * 0.32, height * 0.065, 14 * scale); ctx.fill();
-      ctx.fillStyle = '#ffe45d'; ctx.font = `bold ${Math.max(13, height * 0.036)}px Nunito,sans-serif`; ctx.textAlign = 'center';
-      ctx.fillText(t(this.tempoMessage), width / 2, height * 0.283);
+      // Entra con un pequeño rebote al cambiar de fase.
+      const pop = 1 + 0.22 * Math.max(0, this.phaseFlash - 0.7) / 0.4;
+      ctx.translate(width / 2, height * 0.272);
+      ctx.scale(pop, pop);
+      ctx.beginPath(); ctx.roundRect(-width * 0.21, -height * 0.037, width * 0.42, height * 0.074, 14 * scale); ctx.fill();
+      ctx.fillStyle = '#ffe45d'; ctx.font = `bold ${Math.max(13, height * 0.042)}px Nunito,sans-serif`; ctx.textAlign = 'center';
+      ctx.fillText(t(this.tempoMessage), 0, height * 0.014, width * 0.4);
       ctx.restore();
     }
   }
